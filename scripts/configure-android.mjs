@@ -78,47 +78,32 @@ function findMainActivity(dir) {
 const mainActivityPath = findMainActivity(javaDir);
 if (mainActivityPath) {
   let javaSrc = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!javaSrc.includes('setOnApplyWindowInsetsListener')) {
+  if (!javaSrc.includes('setMediaPlaybackRequiresUserGesture')) {
     javaSrc = javaSrc
       .replace(
         'import androidx.activity.EdgeToEdge;',
         `import android.graphics.Color;
-import android.view.View;
 import androidx.activity.EdgeToEdge;
-import androidx.activity.SystemBarStyle;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;`
+import androidx.activity.SystemBarStyle;`
       )
       .replace(
         /super\.onCreate\(savedInstanceState\);\s*EdgeToEdge\.enable\(this\);/m,
-        `EdgeToEdge.enable(
+        `super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(
             this,
             SystemBarStyle.dark(Color.parseColor("#0B0C0E")),
             SystemBarStyle.dark(Color.parseColor("#0B0C0E"))
         );
-        super.onCreate(savedInstanceState);
-        View contentView = findViewById(android.R.id.content);
-        if (contentView != null) {
-            contentView.setBackgroundColor(Color.parseColor("#0B0C0E"));
-            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
-                Insets bars = windowInsets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                );
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                return WindowInsetsCompat.CONSUMED;
-            });
-        }
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
         }`
       );
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
-    console.log('Configured MainActivity WebView insets & hands-free voice playback resume.');
+    console.log('Configured MainActivity dark SystemBars & hands-free voice playback resume.');
   }
 }
 
-// Copy custom ApolloMusicPlayer launcher icons (black hi-fi headphones on white circle + blue/black wordmark)
+// Copy custom ApolloMusicPlayer launcher icons & replace all Capacitor splash assets
 const iconsSrcDir = path.resolve(root, 'resources/android');
 const resDir = path.join(androidRoot, 'app/src/main/res');
 
@@ -148,13 +133,49 @@ if (fs.existsSync(iconsSrcDir)) {
     'utf8'
   );
 
-  // Also set splash graphic to Apollo logo if drawable exists
-  const playStoreLogo = path.join(iconsSrcDir, 'play-store-512.png');
-  const splashTarget = path.join(resDir, 'drawable/splash.png');
-  if (fs.existsSync(playStoreLogo)) {
-    fs.mkdirSync(path.dirname(splashTarget), { recursive: true });
-    fs.copyFileSync(playStoreLogo, splashTarget);
+  // Remove unused template vector foreground if present so nothing shows Capacitor default icon
+  const templateVectorFg = path.join(resDir, 'drawable-v24/ic_launcher_foreground.xml');
+  if (fs.existsSync(templateVectorFg)) {
+    fs.unlinkSync(templateVectorFg);
   }
 
-  console.log(`Installed ${copiedCount} custom ApolloMusicPlayer Android launcher icon assets.`);
+  // Remove all density-specific Capacitor splash.png files and replace with centered dark Apollo splash.xml
+  for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name.startsWith('drawable')) {
+      const candidateSplashPng = path.join(resDir, entry.name, 'splash.png');
+      if (fs.existsSync(candidateSplashPng)) {
+        fs.unlinkSync(candidateSplashPng);
+      }
+    }
+  }
+
+  const playStoreLogo = path.join(iconsSrcDir, 'play-store-512.png');
+  if (fs.existsSync(playStoreLogo)) {
+    const splashIconDest = path.join(resDir, 'drawable-xxxhdpi/apollo_splash_icon.png');
+    fs.mkdirSync(path.dirname(splashIconDest), { recursive: true });
+    fs.copyFileSync(playStoreLogo, splashIconDest);
+
+    const splashXmlDest = path.join(resDir, 'drawable/splash.xml');
+    fs.mkdirSync(path.dirname(splashXmlDest), { recursive: true });
+    fs.writeFileSync(
+      splashXmlDest,
+      `<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n    <item>\n        <shape android:shape="rectangle">\n            <solid android:color="#0B0C0E" />\n        </shape>\n    </item>\n    <item android:gravity="center">\n        <bitmap\n            android:gravity="center"\n            android:src="@drawable/apollo_splash_icon" />\n    </item>\n</layer-list>\n`,
+      'utf8'
+    );
+  }
+
+  // Ensure AppTheme.NoActionBar uses #0B0C0E windowBackground so insets match dark UI
+  const stylesPath = path.join(resDir, 'values/styles.xml');
+  if (fs.existsSync(stylesPath)) {
+    let stylesXml = fs.readFileSync(stylesPath, 'utf8');
+    if (!stylesXml.includes('android:windowBackground')) {
+      stylesXml = stylesXml.replace(
+        '<item name="android:background">@null</item>',
+        `<item name="android:background">@null</item>\n        <item name="android:windowBackground">#0B0C0E</item>`
+      );
+      fs.writeFileSync(stylesPath, stylesXml, 'utf8');
+    }
+  }
+
+  console.log(`Installed ${copiedCount} custom ApolloMusicPlayer Android launcher icon & splash assets.`);
 }
