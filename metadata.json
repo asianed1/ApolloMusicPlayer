@@ -1,0 +1,6 @@
+{
+  "name": "ApolloMusicPlayer",
+  "description": "Edge AI voice-activated Android high-fidelity music player with resident on-device TTS, multi-codec audio playback, hardware output priority routing, and dynamic THEN-sequenced playlists.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
