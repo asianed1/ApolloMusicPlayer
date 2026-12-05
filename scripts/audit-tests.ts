@@ -244,6 +244,20 @@ function testAssetsAndPackagingConfig() {
   assert.ok(yml.includes('assembleDebug'), 'Workflow must build APK');
   assert.ok(yml.includes('bundleRelease'), 'Workflow must build AAB');
   assert.ok(yml.includes('configure-android.mjs'), 'Workflow must configure Android manifest');
+
+  assert.ok(fs.existsSync(path.join(root, 'public/apollo-logo.svg')), 'Missing SVG app logo');
+  assert.ok(
+    fs.existsSync(path.join(root, 'resources/android/play-store-512.png')),
+    'Missing 512px Play Store icon'
+  );
+  for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+    for (const file of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+      assert.ok(
+        fs.existsSync(path.join(root, 'resources/android', `mipmap-${density}`, file)),
+        `Missing Android icon ${density}/${file}`
+      );
+    }
+  }
 }
 
 testVoiceCommands();

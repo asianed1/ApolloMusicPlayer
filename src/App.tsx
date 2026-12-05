@@ -1089,13 +1089,21 @@ export default function App() {
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top)] bg-[#0B0C0E]/90 backdrop-blur-md border-b border-white/8">
         <div className="max-w-7xl mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text wordmark */}
+          {/* Zone 1: Brand logo & single-line wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('player')}
-            className="font-display text-lg font-bold tracking-tight text-zinc-100 whitespace-nowrap shrink-0 text-left"
+            className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0 text-left"
           >
-            ApolloMusicPlayer
+            <img
+              src="/apollo-logo.svg"
+              alt="ApolloMusicPlayer logo"
+              className="w-8 h-8 rounded-full shrink-0 bg-white"
+            />
+            <span>
+              <span className="text-blue-500">Apollo</span>
+              <span className="text-zinc-100">MusicPlayer</span>
+            </span>
           </button>
 
           {/* Zone 2: 4 single-line nav links */}

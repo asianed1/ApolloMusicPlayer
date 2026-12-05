@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="ApolloMusicPlayer Logo">
+  <!-- White circular background -->
+  <circle cx="256" cy="256" r="248" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="4" />
+
+  <!-- High-Fidelity Over-Ear Headphones (Black) -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Outer sculpted headband arch -->
+    <path
+      d="M 134 252 C 134 150, 188 102, 256 102 C 324 102, 378 150, 378 252"
+      stroke="#0B0C0E"
+      stroke-width="24"
+    />
+    <!-- Top headband cushion accent -->
+    <path
+      d="M 186 126 C 208 110, 232 104, 256 104 C 280 104, 304 110, 326 126"
+      stroke="#27272A"
+      stroke-width="10"
+    />
+    <!-- Inner headband tension band -->
+    <path
+      d="M 152 240 C 152 162, 198 124, 256 124 C 314 124, 360 162, 360 240"
+      stroke="#0B0C0E"
+      stroke-width="6"
+    />
+
+    <!-- Left & right machined gimbal yokes -->
+    <path d="M 134 246 L 134 274" stroke="#0B0C0E" stroke-width="14" />
+    <path d="M 378 246 L 378 274" stroke="#0B0C0E" stroke-width="14" />
+    <rect x="122" y="220" width="22" height="22" rx="6" fill="#0B0C0E" />
+    <rect x="368" y="220" width="22" height="22" rx="6" fill="#0B0C0E" />
+
+    <!-- Left outer studio earcup housing -->
+    <rect x="108" y="248" width="44" height="94" rx="22" fill="#0B0C0E" />
+    <!-- Left earpad cushion -->
+    <rect x="144" y="240" width="28" height="110" rx="14" fill="#18181B" />
+    <!-- Left acoustic driver metallic ring -->
+    <circle cx="129" cy="295" r="11" fill="#FFFFFF" opacity="0.16" />
+    <circle cx="129" cy="295" r="5" fill="#FFFFFF" opacity="0.35" />
+
+    <!-- Right outer studio earcup housing -->
+    <rect x="360" y="248" width="44" height="94" rx="22" fill="#0B0C0E" />
+    <!-- Right earpad cushion -->
+    <rect x="340" y="240" width="28" height="110" rx="14" fill="#18181B" />
+    <!-- Right acoustic driver metallic ring -->
+    <circle cx="383" cy="295" r="11" fill="#FFFFFF" opacity="0.16" />
+    <circle cx="383" cy="295" r="5" fill="#FFFFFF" opacity="0.35" />
+  </g>
+
+  <!-- Single-word Brand Wordmark: Apollo (Blue) + MusicPlayer (Black) -->
+  <text
+    x="256"
+    y="404"
+    text-anchor="middle"
+    font-family="Noto Sans, Liberation Sans, DejaVu Sans, sans-serif"
+    font-size="40"
+    font-weight="700"
+    letter-spacing="-0.6"
+  >
+    <tspan fill="#1D4ED8">Apollo</tspan><tspan fill="#0B0C0E">MusicPlayer</tspan>
+  </text>
+</svg>

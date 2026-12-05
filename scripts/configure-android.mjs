@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const androidRoot = path.resolve(process.cwd(), 'android');
+const root = process.cwd();
+const androidRoot = path.resolve(root, 'android');
 const manifestPath = path.join(androidRoot, 'app/src/main/AndroidManifest.xml');
 
 if (!fs.existsSync(manifestPath)) {
@@ -88,4 +89,45 @@ if (mainActivityPath) {
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
     console.log('Configured MainActivity WebView for hands-free voice playback resume.');
   }
+}
+
+// Copy custom ApolloMusicPlayer launcher icons (black hi-fi headphones on white circle + blue/black wordmark)
+const iconsSrcDir = path.resolve(root, 'resources/android');
+const resDir = path.join(androidRoot, 'app/src/main/res');
+
+if (fs.existsSync(iconsSrcDir)) {
+  const densities = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
+  let copiedCount = 0;
+
+  for (const density of densities) {
+    const srcFolder = path.join(iconsSrcDir, density);
+    const destFolder = path.join(resDir, density);
+    if (!fs.existsSync(srcFolder)) continue;
+    fs.mkdirSync(destFolder, { recursive: true });
+    for (const file of fs.readdirSync(srcFolder)) {
+      if (file.endsWith('.png')) {
+        fs.copyFileSync(path.join(srcFolder, file), path.join(destFolder, file));
+        copiedCount++;
+      }
+    }
+  }
+
+  // Ensure adaptive icon background is pure white (#FFFFFF)
+  const bgPath = path.join(resDir, 'values/ic_launcher_background.xml');
+  fs.mkdirSync(path.dirname(bgPath), { recursive: true });
+  fs.writeFileSync(
+    bgPath,
+    `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#FFFFFF</color>\n</resources>\n`,
+    'utf8'
+  );
+
+  // Also set splash graphic to Apollo logo if drawable exists
+  const playStoreLogo = path.join(iconsSrcDir, 'play-store-512.png');
+  const splashTarget = path.join(resDir, 'drawable/splash.png');
+  if (fs.existsSync(playStoreLogo)) {
+    fs.mkdirSync(path.dirname(splashTarget), { recursive: true });
+    fs.copyFileSync(playStoreLogo, splashTarget);
+  }
+
+  console.log(`Installed ${copiedCount} custom ApolloMusicPlayer Android launcher icon assets.`);
 }
