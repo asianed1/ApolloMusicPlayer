@@ -41,7 +41,12 @@ jobs:
           "$SDKMANAGER" "platform-tools" "platforms;android-37" || "$SDKMANAGER" "platform-tools" || true
 
       - name: Install npm dependencies
-        run: npm ci || npm install
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
 
       - name: Build web bundle (dist/)
         run: npm run build
