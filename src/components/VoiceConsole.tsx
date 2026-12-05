@@ -67,7 +67,7 @@ export function VoiceConsole({
           {isMicActive ? (
             <>
               <Mic className="w-5 h-5 shrink-0" />
-              <span>Mic Active · Listening (Playback Paused)</span>
+              <span>Mic Active · Listening for Command</span>
             </>
           ) : (
             <>
@@ -103,9 +103,9 @@ export function VoiceConsole({
           <span>
             {isMicActive
               ? speechSupported
-                ? 'On-device listener active (stutter & pause tolerant) · Speak a command'
-                : 'Mic gate active · Browser speech API unavailable, use text command input'
-              : 'Mic is off · Playback allowed'}
+                ? 'On-device listener active (stutter & pause tolerant) · Play commands start immediately'
+                : 'Mic listening · Browser speech API unavailable, use text command input'
+              : 'Mic is off · Ready for playback'}
           </span>
           <span className="font-mono text-[11px] text-zinc-500">
             Fuzzy Edge NLP · No Cloud Voice

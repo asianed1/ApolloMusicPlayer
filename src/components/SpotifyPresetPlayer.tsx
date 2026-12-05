@@ -141,12 +141,12 @@ export function SpotifyPresetPlayer({
               <span className="truncate">{activeSlot.label}</span>
             </span>
             <span className="font-mono text-[11px] tabular-nums shrink-0">
-              {isMicActive ? 'Gated (Mic On)' : 'Spotify Stream'}
+              {isMicActive ? 'Paused (Listening)' : 'Spotify Stream'}
             </span>
           </div>
           {isMicActive ? (
             <div className="h-[152px] rounded-lg bg-[#0B0C0E] border border-white/5 flex items-center justify-center px-4 text-center text-xs text-zinc-400">
-              Spotify stream gated while microphone is active. Turn Mic off to resume stream.
+              Spotify stream paused while listening. Issue any play or Spotify command to resume streaming immediately.
             </div>
           ) : (
             <iframe

@@ -591,10 +591,43 @@ export default function App() {
     [pendingConfirmation, activeSavedPlaylistNumber, speakApollo]
   );
 
-  const toggleMicOffAndResumeIfPending = useCallback(() => {
+  const deactivateMic = useCallback(() => {
     stopRecognition();
     isMicActiveRef.current = false;
+    isTtsSpeakingRef.current = false;
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
     setIsMicActive(false);
+  }, [stopRecognition]);
+
+  const playTrackImmediately = useCallback(
+    (track: Track, startAtSec = 0, notice?: string) => {
+      deactivateMic();
+      activeSpotifySlotRef.current = null;
+      setActiveSpotifySlotNumber(null);
+      pendingTrackRef.current = track;
+      pendingResumeRef.current = false;
+      audioEngine.ensureContext();
+      if (startAtSec === 0) {
+        audioEngine.loadTrack(track, 0);
+      }
+      audioEngine.play(track, startAtSec);
+      setIsPlaying(true);
+      if (notice) {
+        appendVoiceLog('apollo', notice);
+        setStatusNotice(notice);
+      }
+    },
+    [deactivateMic, appendVoiceLog]
+  );
+
+  const toggleMicOffAndResumeIfPending = useCallback(() => {
+    deactivateMic();
 
     if (activeSpotifySlotRef.current !== null) {
       const slot = spotifySlots.find((s) => s.slot === activeSpotifySlotRef.current);
@@ -603,7 +636,7 @@ export default function App() {
       setIsPlaying(false);
       setStatusNotice(
         slot
-          ? `Mic off. Spotify Slot #${slot.slot.toString().padStart(2, '0')} (${slot.label}) ready to stream.`
+          ? `Mic off. Streaming Spotify Slot #${slot.slot.toString().padStart(2, '0')}: ${slot.label}.`
           : 'Mic off.'
       );
       return;
@@ -613,6 +646,7 @@ export default function App() {
     if (pendingResumeRef.current && targetTrack) {
       const startAt =
         targetTrack.id === currentTrack?.id ? currentTimeRef.current : 0;
+      audioEngine.ensureContext();
       audioEngine.play(targetTrack, startAt);
       setIsPlaying(true);
       pendingResumeRef.current = false;
@@ -620,23 +654,12 @@ export default function App() {
     } else {
       setStatusNotice('Mic off.');
     }
-  }, [stopRecognition, spotifySlots, currentTrack]);
+  }, [deactivateMic, spotifySlots, currentTrack]);
 
   const handleVoiceCommandAlternatives = useCallback(
     (alternatives: string[]) => {
       const cleanedAlts = alternatives.map((a) => a.trim()).filter(Boolean);
       if (cleanedAlts.length === 0) return;
-
-      // Voice commands require mic to be toggled on. If triggered via text simulator while off, activate mic gate first.
-      if (!isMicActiveRef.current) {
-        if (isPlaying) {
-          pendingResumeRef.current = true;
-          audioEngine.pause();
-          setIsPlaying(false);
-        }
-        isMicActiveRef.current = true;
-        setIsMicActive(true);
-      }
 
       const { action, matchedTranscript } = parseVoiceAlternatives(
         cleanedAlts,
@@ -690,14 +713,15 @@ export default function App() {
             return;
           }
 
+          deactivateMic();
           audioEngine.pause();
           setIsPlaying(false);
           activeSpotifySlotRef.current = targetSlot.slot;
           setActiveSpotifySlotNumber(targetSlot.slot);
-          pendingResumeRef.current = true;
-          speakApollo(
-            `Spotify slot ${targetSlot.slot}: ${targetSlot.label} selected. Turn mic off to stream.`
-          );
+          pendingResumeRef.current = false;
+          const slotMsg = `Streaming Spotify slot ${targetSlot.slot}: ${targetSlot.label}.`;
+          appendVoiceLog('apollo', slotMsg);
+          setStatusNotice(slotMsg);
           return;
         }
 
@@ -721,16 +745,11 @@ export default function App() {
             );
             return;
           }
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           const newIds = action.tracks.map((t) => t.id);
           setQueueIds(newIds);
           setCurrentTrackIndex(0);
           setCurrentTimeSec(0);
           setActiveSavedPlaylistNumber(null);
-          pendingTrackRef.current = action.tracks[0];
-          audioEngine.loadTrack(action.tracks[0], 0);
-          pendingResumeRef.current = true;
 
           const capNote = action.truncated
             ? ` Capped at ${MAX_PLAYLIST_SONGS} songs maximum.`
@@ -739,8 +758,10 @@ export default function App() {
             action.unmatched.length > 0
               ? ` Skipped unmatched: ${action.unmatched.join(', ')}.`
               : '';
-          speakApollo(
-            `New playlist ready with ${action.tracks.length} songs starting with ${action.tracks[0].title}.${capNote}${missNote} Turn mic off to play.`
+          playTrackImmediately(
+            action.tracks[0],
+            0,
+            `Playing new playlist (${action.tracks.length} songs) starting with ${action.tracks[0].title}.${capNote}${missNote}`
           );
           return;
         }
@@ -783,17 +804,14 @@ export default function App() {
             speakApollo(`Playlist ${action.number} has no playable tracks.`);
             return;
           }
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           setQueueIds(resolved.map((t) => t.id));
           setCurrentTrackIndex(0);
           setCurrentTimeSec(0);
           setActiveSavedPlaylistNumber(found.number);
-          pendingTrackRef.current = resolved[0];
-          audioEngine.loadTrack(resolved[0], 0);
-          pendingResumeRef.current = true;
-          speakApollo(
-            `Loaded Playlist ${found.number}: ${resolved[0].title}. Turn mic off to play.`
+          playTrackImmediately(
+            resolved[0],
+            0,
+            `Playing Playlist ${found.number}: ${resolved[0].title}.`
           );
           return;
         }
@@ -809,20 +827,17 @@ export default function App() {
             speakApollo(`Could not find ${action.songQuery} in any playlist.`);
             return;
           }
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           setQueueIds(match.tracks.map((t) => t.id));
           setCurrentTrackIndex(match.startIndex);
           setCurrentTimeSec(0);
           setActiveSavedPlaylistNumber(match.playlistNumber ?? null);
-          pendingTrackRef.current = match.matchedTrack;
-          audioEngine.loadTrack(match.matchedTrack, 0);
-          pendingResumeRef.current = true;
           const plLabel = match.playlistNumber
             ? `Playlist ${match.playlistNumber}`
             : 'playlist';
-          speakApollo(
-            `Queued ${plLabel} starting at ${match.matchedTrack.title}. Turn mic off to play.`
+          playTrackImmediately(
+            match.matchedTrack,
+            0,
+            `Playing ${plLabel} starting at ${match.matchedTrack.title}.`
           );
           return;
         }
@@ -874,32 +889,30 @@ export default function App() {
               speakApollo(`Could not find ${action.query} in your library.`);
               return;
             }
-            activeSpotifySlotRef.current = null;
-            setActiveSpotifySlotNumber(null);
             setQueueIds([track.id]);
             setCurrentTrackIndex(0);
             setCurrentTimeSec(0);
             setActiveSavedPlaylistNumber(null);
-            pendingTrackRef.current = track;
-            audioEngine.loadTrack(track, 0);
-            pendingResumeRef.current = true;
-            speakApollo(`Queued ${track.title}. Turn mic off to play.`);
+            playTrackImmediately(track, 0, `Playing ${track.title}.`);
             return;
           }
           if (activeSpotifySlotRef.current !== null) {
             const slot = spotifySlots.find((s) => s.slot === activeSpotifySlotRef.current);
-            pendingResumeRef.current = true;
-            speakApollo(
-              slot
-                ? `Spotify slot ${slot.slot}: ${slot.label} ready. Turn mic off to stream.`
-                : 'Turn mic off to resume Spotify stream.'
-            );
+            deactivateMic();
+            pendingResumeRef.current = false;
+            const slotMsg = slot
+              ? `Streaming Spotify slot ${slot.slot}: ${slot.label}.`
+              : 'Resuming Spotify stream.';
+            appendVoiceLog('apollo', slotMsg);
+            setStatusNotice(slotMsg);
             return;
           }
           if (currentTrack) {
-            pendingTrackRef.current = currentTrack;
-            pendingResumeRef.current = true;
-            speakApollo(`Ready to resume ${currentTrack.title}. Turn mic off to play.`);
+            playTrackImmediately(
+              currentTrack,
+              currentTimeRef.current,
+              `Playing ${currentTrack.title}.`
+            );
           }
           return;
         }
@@ -913,32 +926,22 @@ export default function App() {
 
         case 'transport_next': {
           if (activeQueue.length === 0) return;
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           const nextIdx = (currentTrackIndex + 1) % activeQueue.length;
           const nextTrack = activeQueue[nextIdx];
           setCurrentTrackIndex(nextIdx);
           setCurrentTimeSec(0);
-          pendingTrackRef.current = nextTrack;
-          audioEngine.loadTrack(nextTrack, 0);
-          pendingResumeRef.current = true;
-          speakApollo(`Next track: ${nextTrack.title}.`);
+          playTrackImmediately(nextTrack, 0, `Playing next track: ${nextTrack.title}.`);
           return;
         }
 
         case 'transport_prev': {
           if (activeQueue.length === 0) return;
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           const prevIdx =
             (currentTrackIndex - 1 + activeQueue.length) % activeQueue.length;
           const prevTrack = activeQueue[prevIdx];
           setCurrentTrackIndex(prevIdx);
           setCurrentTimeSec(0);
-          pendingTrackRef.current = prevTrack;
-          audioEngine.loadTrack(prevTrack, 0);
-          pendingResumeRef.current = true;
-          speakApollo(`Previous track: ${prevTrack.title}.`);
+          playTrackImmediately(prevTrack, 0, `Playing previous track: ${prevTrack.title}.`);
           return;
         }
 
@@ -951,12 +954,13 @@ export default function App() {
     },
     [
       appendVoiceLog,
-      isPlaying,
       fullLibrary,
       pendingConfirmation,
       spotifySlots,
       executeEraseConfirmed,
       speakApollo,
+      deactivateMic,
+      playTrackImmediately,
       toggleMicOffAndResumeIfPending,
       activeQueue,
       savedPlaylists,
@@ -1099,7 +1103,7 @@ export default function App() {
       rec.onerror = (ev) => {
         if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
           setStatusNotice(
-            'Microphone permission blocked by browser. Use the command input below while Mic Gate is active.'
+            'Microphone permission blocked by browser. Enter a command in the input box below.'
           );
         }
       };
@@ -1135,7 +1139,7 @@ export default function App() {
       }
       isMicActiveRef.current = true;
       setIsMicActive(true);
-      setStatusNotice('Mic active — playback paused until Mic is turned off.');
+      setStatusNotice('Mic listening — speak a command (play commands start immediately).');
 
       // Request Android WebView microphone permission cleanly, then start SpeechRecognition
       if (navigator.mediaDevices?.getUserMedia) {
@@ -1157,17 +1161,19 @@ export default function App() {
     }
   };
 
-  // Touch Transport Handlers (strictly gated by Mic state!)
+  // Touch Transport Handlers (auto-turns off mic when user starts playback)
   const handlePlayPause = () => {
     if (!currentTrack) return;
-    if (isMicActive) {
-      pendingResumeRef.current = true;
-      setStatusNotice('Playback cannot resume while Mic is active. Toggle Mic off first.');
-      speakApollo('Turn mic off to resume playback.');
-      return;
-    }
     activeSpotifySlotRef.current = null;
     setActiveSpotifySlotNumber(null);
+    if (isMicActive) {
+      deactivateMic();
+      pendingResumeRef.current = false;
+      audioEngine.play(currentTrack, currentTimeSec);
+      setIsPlaying(true);
+      setStatusNotice(`Playing: ${currentTrack.title}`);
+      return;
+    }
     if (isPlaying) {
       audioEngine.pause();
       setIsPlaying(false);
@@ -1188,10 +1194,11 @@ export default function App() {
     setCurrentTimeSec(0);
     pendingTrackRef.current = nextTrack;
     audioEngine.loadTrack(nextTrack, 0);
-    if (!isMicActive && isPlaying) {
+    if (isPlaying || isMicActive) {
+      deactivateMic();
+      pendingResumeRef.current = false;
       audioEngine.play(nextTrack, 0);
-    } else if (isMicActive) {
-      pendingResumeRef.current = true;
+      setIsPlaying(true);
     }
   };
 
@@ -1202,6 +1209,14 @@ export default function App() {
     if (currentTimeSec > 4) {
       audioEngine.seek(0);
       setCurrentTimeSec(0);
+      if (isMicActive) {
+        deactivateMic();
+        pendingResumeRef.current = false;
+        if (currentTrack) {
+          audioEngine.play(currentTrack, 0);
+          setIsPlaying(true);
+        }
+      }
       return;
     }
     const prevIdx =
@@ -1211,16 +1226,17 @@ export default function App() {
     setCurrentTimeSec(0);
     pendingTrackRef.current = prevTrack;
     audioEngine.loadTrack(prevTrack, 0);
-    if (!isMicActive && isPlaying) {
+    if (isPlaying || isMicActive) {
+      deactivateMic();
+      pendingResumeRef.current = false;
       audioEngine.play(prevTrack, 0);
-    } else if (isMicActive) {
-      pendingResumeRef.current = true;
+      setIsPlaying(true);
     }
   };
 
   mediaSessionActionsRef.current = {
     play: () => {
-      if (!isMicActive && !isPlaying) handlePlayPause();
+      if (!isPlaying) handlePlayPause();
     },
     pause: () => {
       if (isPlaying) handlePlayPause();
@@ -1232,18 +1248,15 @@ export default function App() {
   const handleSelectTrackFromQueue = (idx: number) => {
     const trk = activeQueue[idx];
     if (!trk) return;
+    deactivateMic();
     activeSpotifySlotRef.current = null;
     setActiveSpotifySlotNumber(null);
     setCurrentTrackIndex(idx);
     setCurrentTimeSec(0);
+    pendingResumeRef.current = false;
     audioEngine.loadTrack(trk, 0);
-    if (!isMicActive) {
-      audioEngine.play(trk, 0);
-      setIsPlaying(true);
-    } else {
-      pendingResumeRef.current = true;
-      setStatusNotice(`Queued ${trk.title}. Toggle Mic off to play.`);
-    }
+    audioEngine.play(trk, 0);
+    setIsPlaying(true);
   };
 
   const handleMoveQueueItem = (index: number, direction: 'up' | 'down') => {
@@ -1266,20 +1279,17 @@ export default function App() {
   };
 
   const handlePlayLibraryTrack = (track: Track) => {
+    deactivateMic();
     activeSpotifySlotRef.current = null;
     setActiveSpotifySlotNumber(null);
     setQueueIds([track.id]);
     setCurrentTrackIndex(0);
     setCurrentTimeSec(0);
     setActiveSavedPlaylistNumber(null);
+    pendingResumeRef.current = false;
     audioEngine.loadTrack(track, 0);
-    if (!isMicActive) {
-      audioEngine.play(track, 0);
-      setIsPlaying(true);
-    } else {
-      pendingResumeRef.current = true;
-      setStatusNotice(`Queued ${track.title}. Toggle Mic off to play.`);
-    }
+    audioEngine.play(track, 0);
+    setIsPlaying(true);
     selectNavTab('player');
   };
 
@@ -1327,41 +1337,33 @@ export default function App() {
       : 0;
     const startTrack = resolved[startIdx];
 
+    deactivateMic();
     activeSpotifySlotRef.current = null;
     setActiveSpotifySlotNumber(null);
     setQueueIds(resolved.map((t) => t.id));
     setCurrentTrackIndex(startIdx);
     setCurrentTimeSec(0);
     setActiveSavedPlaylistNumber(playlistNumber);
+    pendingResumeRef.current = false;
     audioEngine.loadTrack(startTrack, 0);
-
-    if (!isMicActive) {
-      audioEngine.play(startTrack, 0);
-      setIsPlaying(true);
-    } else {
-      pendingResumeRef.current = true;
-      setStatusNotice(`Loaded Playlist ${playlistNumber}. Turn Mic off to play.`);
-    }
+    audioEngine.play(startTrack, 0);
+    setIsPlaying(true);
+    setStatusNotice(`Playing Playlist ${playlistNumber}: ${startTrack.title}`);
     selectNavTab('player');
   };
 
   const handleSelectSpotifySlot = (slotNumber: number) => {
     const slot = spotifySlots.find((s) => s.slot === slotNumber);
     if (!slot || !slot.spotifyUrl) return;
+    deactivateMic();
     audioEngine.pause();
     setIsPlaying(false);
+    pendingResumeRef.current = false;
     activeSpotifySlotRef.current = slotNumber;
     setActiveSpotifySlotNumber(slotNumber);
-    if (isMicActive) {
-      pendingResumeRef.current = true;
-      setStatusNotice(
-        `Spotify Slot #${slotNumber.toString().padStart(2, '0')} (${slot.label}) selected. Turn Mic off to stream.`
-      );
-    } else {
-      setStatusNotice(
-        `Streaming Spotify Slot #${slotNumber.toString().padStart(2, '0')}: ${slot.label}`
-      );
-    }
+    setStatusNotice(
+      `Streaming Spotify Slot #${slotNumber.toString().padStart(2, '0')}: ${slot.label}`
+    );
   };
 
   const handleSaveSpotifySlot = (
@@ -1710,11 +1712,7 @@ export default function App() {
                           type="button"
                           onClick={handlePlayPause}
                           aria-label={isPlaying ? 'Pause playback' : 'Play track'}
-                          className={`min-h-[52px] min-w-[68px] px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors ${
-                            isMicActive
-                              ? 'bg-white/10 text-zinc-400 cursor-not-allowed'
-                              : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                          }`}
+                          className="min-h-[52px] min-w-[68px] px-5 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-colors bg-amber-500 hover:bg-amber-400 text-zinc-950"
                         >
                           {isPlaying ? (
                             <Pause className="w-5 h-5 fill-current" />
