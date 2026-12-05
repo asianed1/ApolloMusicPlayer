@@ -21,7 +21,6 @@ import {
 import {
   cleanStutteredTranscript,
   findPlaylistStartingAtSong,
-  MAX_PLAYLIST_SONGS,
   matchTrackByQuery,
   parseVoiceAlternatives,
   parseVoiceCommand,
@@ -106,7 +105,6 @@ function testVoiceCommands() {
   assert.equal(p1.tracks[0].artist, 'Mozart');
   assert.equal(p1.tracks[1].title, 'Hotel California');
   assert.equal(p1.tracks[2].artist, 'Taylor Swift');
-  assert.equal(p1.truncated, false);
 
   // 2. "and then" phrasing + genre matching
   const p2 = parseVoiceCommand(
@@ -120,15 +118,14 @@ function testVoiceCommands() {
   assert.equal(p2.tracks[1].genre, 'Jazz');
   assert.equal(p2.tracks[2].genre, 'Classic Rock');
 
-  // 3. Max 10 songs cap
+  // 3. Unlimited songs (previously capped at 10)
   const twelve = Array.from({ length: 12 }, (_, i) =>
     i % 2 === 0 ? 'Mozart' : 'Jazz'
   ).join(' THEN ');
-  const pCap = parseVoiceCommand(`NEW PLAYLIST ${twelve}`, fullLibrary, null);
-  assert.equal(pCap.type, 'new_playlist');
-  assert.equal(pCap.truncated, true);
-  assert.equal(pCap.queries.length, MAX_PLAYLIST_SONGS);
-  assert.equal(pCap.tracks.length, MAX_PLAYLIST_SONGS);
+  const pUnlimited = parseVoiceCommand(`NEW PLAYLIST ${twelve}`, fullLibrary, null);
+  assert.equal(pUnlimited.type, 'new_playlist');
+  assert.equal(pUnlimited.queries.length, 12);
+  assert.equal(pUnlimited.tracks.length, 12);
 
   // 4. Empty NEW PLAYLIST
   const pEmpty = parseVoiceCommand('NEW PLAYLIST', fullLibrary, null);

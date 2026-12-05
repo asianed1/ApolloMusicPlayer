@@ -19,7 +19,7 @@ interface VoiceConsoleProps {
 }
 
 const EXAMPLE_COMMANDS = [
-  'NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]',
+  'NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...',
   'SAVE PLAYLIST',
   'PLAY 1',
   'PLAY [Song 1] PLAYLIST',
@@ -156,7 +156,7 @@ export function VoiceConsole({
             onChange={(e) => setManualCommand(e.target.value)}
             placeholder={
               isMicActive
-                ? 'Speak or type e.g. NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]'
+                ? 'Speak or type e.g. NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...'
                 : 'Enable Mic above or enter a voice command...'
             }
             className="flex-1 h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"

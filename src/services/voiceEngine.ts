@@ -5,8 +5,6 @@ import {
   Track,
 } from '../types/audio';
 
-export const MAX_PLAYLIST_SONGS = 10;
-
 const WORD_TO_NUM: Record<string, number> = {
   zero: 0,
   one: 1,
@@ -382,7 +380,6 @@ export type ParsedVoiceAction =
       type: 'new_playlist';
       tracks: Track[];
       queries: string[];
-      truncated: boolean;
       unmatched: string[];
     }
   | { type: 'new_playlist_empty' }
@@ -644,21 +641,19 @@ export function parseVoiceCommand(
     return { type: 'select_spotify_slot', slotNumber: null, query: tail };
   }
 
-  // 6. NEW PLAYLIST ... THEN ... (up to 10 songs)
+  // 6. NEW PLAYLIST ... THEN ... (unlimited songs)
   const newPlaylistBody = extractNewPlaylistBody(stripped);
   if (newPlaylistBody !== null) {
     if (!newPlaylistBody) {
       return { type: 'new_playlist_empty' };
     }
     const rawSegments = splitSequenceSegments(newPlaylistBody);
-    const truncated = rawSegments.length > MAX_PLAYLIST_SONGS;
-    const cappedSegments = rawSegments.slice(0, MAX_PLAYLIST_SONGS);
 
     const pickedIds = new Set<string>();
     const tracks: Track[] = [];
     const unmatched: string[] = [];
 
-    for (const seg of cappedSegments) {
+    for (const seg of rawSegments) {
       const match = matchTrackByQuery(seg, library, pickedIds);
       if (match) {
         tracks.push(match);
@@ -671,8 +666,7 @@ export function parseVoiceCommand(
     return {
       type: 'new_playlist',
       tracks,
-      queries: cappedSegments,
-      truncated,
+      queries: rawSegments,
       unmatched,
     };
   }
@@ -681,13 +675,11 @@ export function parseVoiceCommand(
   const rawBodyForSeq = stripped.replace(/^(?:play)\s+/i, '').trim();
   const seqSegments = splitSequenceSegments(rawBodyForSeq);
   if (seqSegments.length >= 2) {
-    const truncated = seqSegments.length > MAX_PLAYLIST_SONGS;
-    const cappedSegments = seqSegments.slice(0, MAX_PLAYLIST_SONGS);
     const pickedIds = new Set<string>();
     const tracks: Track[] = [];
     const unmatched: string[] = [];
 
-    for (const seg of cappedSegments) {
+    for (const seg of seqSegments) {
       const match = matchTrackByQuery(seg, library, pickedIds);
       if (match) {
         tracks.push(match);
@@ -699,8 +691,7 @@ export function parseVoiceCommand(
     return {
       type: 'new_playlist',
       tracks,
-      queries: cappedSegments,
-      truncated,
+      queries: seqSegments,
       unmatched,
     };
   }

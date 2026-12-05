@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ListPlus, Play, Save, Search, Trash2 } from 'lucide-react';
 import { getBrowserCodecSupportMatrix } from '../services/codecEngine';
-import { MAX_PLAYLIST_SONGS } from '../services/voiceEngine';
 import { AudioFormat, SavedPlaylist, Track } from '../types/audio';
 
 interface LibraryAndPlaylistsProps {
@@ -78,7 +77,7 @@ export function LibraryAndPlaylists({
               Current Playlist Queue
             </h3>
             <span className="font-mono text-xs tabular-nums text-amber-400">
-              {activeQueueTracks.length} / {MAX_PLAYLIST_SONGS}
+              {activeQueueTracks.length} {activeQueueTracks.length === 1 ? 'song' : 'songs'}
             </span>
           </div>
           <p className="text-xs text-zinc-400 truncate mt-0.5">
@@ -114,7 +113,7 @@ export function LibraryAndPlaylists({
 
         {savedPlaylists.length === 0 ? (
           <div className="rounded-xl border border-white/8 bg-[#111317] p-5 text-sm text-zinc-400">
-            No saved playlists yet. Build a sequence with <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]</span> and say <span className="font-mono text-zinc-200">SAVE PLAYLIST</span>.
+            No saved playlists yet. Build a sequence with <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...</span> and say <span className="font-mono text-zinc-200">SAVE PLAYLIST</span>.
           </div>
         ) : (
           <div className="divide-y divide-white/8 border-y border-white/8">

@@ -43,7 +43,6 @@ import {
 } from './services/hardwareService';
 import {
   findPlaylistStartingAtSong,
-  MAX_PLAYLIST_SONGS,
   matchTrackByQuery,
   parseVoiceAlternatives,
   parseVoiceCommand,
@@ -751,9 +750,6 @@ export default function App() {
           setCurrentTimeSec(0);
           setActiveSavedPlaylistNumber(null);
 
-          const capNote = action.truncated
-            ? ` Capped at ${MAX_PLAYLIST_SONGS} songs maximum.`
-            : '';
           const missNote =
             action.unmatched.length > 0
               ? ` Skipped unmatched: ${action.unmatched.join(', ')}.`
@@ -761,7 +757,7 @@ export default function App() {
           playTrackImmediately(
             action.tracks[0],
             0,
-            `Playing new playlist (${action.tracks.length} songs) starting with ${action.tracks[0].title}.${capNote}${missNote}`
+            `Playing new playlist (${action.tracks.length} songs) starting with ${action.tracks[0].title}.${missNote}`
           );
           return;
         }
@@ -948,7 +944,7 @@ export default function App() {
         case 'unknown':
         default:
           speakApollo(
-            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max], SAVE PLAYLIST, PLAY 1, SPOTIFY 1, or ERASE PLAYLIST.'
+            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN [Song 2] THEN ..., SAVE PLAYLIST, PLAY 1, SPOTIFY 1, or ERASE PLAYLIST.'
           );
       }
     },
@@ -1294,10 +1290,6 @@ export default function App() {
   };
 
   const handleAddToScratchQueue = (track: Track) => {
-    if (queueIds.length >= MAX_PLAYLIST_SONGS) {
-      setStatusNotice(`Queue is at the maximum of ${MAX_PLAYLIST_SONGS} tracks.`);
-      return;
-    }
     setQueueIds((prev) => [...prev, track.id]);
     setActiveSavedPlaylistNumber(null);
     setStatusNotice(`Added ${track.title} to active playlist.`);
@@ -1789,7 +1781,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Column: Active Sequence Queue (max 10) & Quick Output / Saved Summary */}
+            {/* Right Column: Active Sequence Queue & Quick Output / Saved Summary */}
             <div className="lg:col-span-5 space-y-6">
               <section className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between gap-3">
@@ -1800,7 +1792,7 @@ export default function App() {
                         : 'Active Dynamic Sequence'}
                     </h2>
                     <p className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
-                      {activeQueue.length} / {MAX_PLAYLIST_SONGS} songs max
+                      {activeQueue.length} {activeQueue.length === 1 ? 'song' : 'songs'} in queue
                     </p>
                   </div>
 
@@ -1828,7 +1820,7 @@ export default function App() {
 
                 {activeQueue.length === 0 ? (
                   <div className="py-6 text-sm text-zinc-400 border-t border-white/8">
-                    Queue is empty. Say <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]</span> or add tracks from Library.
+                    Queue is empty. Say <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...</span> or add tracks from Library.
                   </div>
                 ) : (
                   <div className="divide-y divide-white/6 border-y border-white/8">
