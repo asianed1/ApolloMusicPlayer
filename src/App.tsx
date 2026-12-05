@@ -1078,12 +1078,11 @@ export default function App() {
   const handleRequestErasePlaylist = (playlistNumber: number | null) => {
     const label =
       playlistNumber !== null ? `Playlist ${playlistNumber}` : 'current playlist';
-    setPendingConfirmation({
+    executeEraseConfirmed(true, {
       type: 'erase_playlist',
       playlistNumber,
       label,
     });
-    speakApollo('Are you sure?');
   };
 
   const handleImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
