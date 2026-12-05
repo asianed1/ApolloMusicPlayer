@@ -1,16 +1,19 @@
 import { useMemo, useState } from 'react';
-import { ListPlus, Play, Search, Trash2, Upload } from 'lucide-react';
+import { ListPlus, Play, Save, Search, Trash2, Upload } from 'lucide-react';
 import { getBrowserCodecSupportMatrix } from '../services/codecEngine';
+import { MAX_PLAYLIST_SONGS } from '../services/voiceEngine';
 import { AudioFormat, SavedPlaylist, Track } from '../types/audio';
 
 interface LibraryAndPlaylistsProps {
   library: Track[];
   currentTrackId: string | null;
   queueIds: string[];
+  activeQueueTracks: Track[];
   savedPlaylists: SavedPlaylist[];
   activeSavedPlaylistNumber: number | null;
   onPlayTrack: (track: Track) => void;
   onAddToScratchQueue: (track: Track) => void;
+  onSaveActivePlaylist: () => void;
   onPlaySavedPlaylist: (playlistNumber: number, startTrackId?: string) => void;
   onRequestErasePlaylist: (playlistNumber: number) => void;
   onDeleteTrack: (track: Track) => void;
@@ -26,7 +29,6 @@ const FORMAT_FILTERS: Array<'ALL' | AudioFormat> = [
   'MP3',
   'AAC',
   'OGG',
-  'SPOTIFY',
 ];
 
 function formatDuration(sec: number): string {
@@ -39,10 +41,12 @@ export function LibraryAndPlaylists({
   library,
   currentTrackId,
   queueIds,
+  activeQueueTracks,
   savedPlaylists,
   activeSavedPlaylistNumber,
   onPlayTrack,
   onAddToScratchQueue,
+  onSaveActivePlaylist,
   onPlaySavedPlaylist,
   onRequestErasePlaylist,
   onDeleteTrack,
@@ -68,6 +72,34 @@ export function LibraryAndPlaylists({
 
   return (
     <div className="space-y-8">
+      {/* Active Queue Save Bar (build & save playlists directly in Library tab) */}
+      <section className="rounded-xl border border-white/10 bg-[#111317] p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-zinc-100">
+              Current Playlist Queue
+            </h3>
+            <span className="font-mono text-xs tabular-nums text-amber-400">
+              {activeQueueTracks.length} / {MAX_PLAYLIST_SONGS}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-400 truncate mt-0.5">
+            {activeQueueTracks.length > 0
+              ? activeQueueTracks.map((t, idx) => `${idx + 1}. ${t.title}`).join(' · ')
+              : 'Tap + next to tracks below to assemble a playlist, then save it here.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onSaveActivePlaylist}
+          disabled={activeQueueTracks.length === 0}
+          className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Save className="w-3.5 h-3.5" />
+          <span>Save Playlist</span>
+        </button>
+      </section>
+
       {/* Numbered Saved Playlists */}
       <section className="space-y-4">
         <div className="flex items-center justify-between gap-4">
@@ -161,7 +193,7 @@ export function LibraryAndPlaylists({
             Device Audio Library
           </h3>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Supports .flac, .alac, .wav, .aiff, .mp3, .aac, .ogg and Spotify presets · Use Import Audio above to add files
+            Supports .flac, .alac, .wav, .aiff, .mp3, .aac, .ogg · Tap + to queue songs, then tap Save Playlist above
           </p>
         </div>
 

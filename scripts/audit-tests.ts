@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  createDefaultSpotifySlots,
+  parseSpotifyUrl,
+} from '../src/components/SpotifyPresetPlayer';
+import {
   BUILTIN_TRACKS,
   DEFAULT_OUTPUT_ROUTES,
   DEFAULT_SPOTIFY_PRESETS,
@@ -15,11 +19,19 @@ import {
   resolveActiveOutputRoute,
 } from '../src/services/hardwareService';
 import {
+  cleanStutteredTranscript,
   findPlaylistStartingAtSong,
   MAX_PLAYLIST_SONGS,
+  matchTrackByQuery,
+  parseVoiceAlternatives,
   parseVoiceCommand,
 } from '../src/services/voiceEngine';
-import { PendingConfirmation, SavedPlaylist, Track } from '../src/types/audio';
+import {
+  MAX_SPOTIFY_SLOTS,
+  PendingConfirmation,
+  SavedPlaylist,
+  Track,
+} from '../src/types/audio';
 
 const TEST_LOCAL_TRACKS: Track[] = [
   {
@@ -212,6 +224,88 @@ function testVoiceCommands() {
   assert.equal(parseVoiceCommand('REVERSE', fullLibrary, null).type, 'transport_prev');
   assert.equal(parseVoiceCommand('PAUSE', fullLibrary, null).type, 'transport_pause');
   assert.equal(parseVoiceCommand('TURN MIC OFF', fullLibrary, null).type, 'mic_off');
+
+  // 10. Stutter, filler, and speech-impediment normalization + fuzzy library matching
+  assert.equal(
+    cleanStutteredTranscript('uh n-n-new p-p-play list'),
+    'new playlist'
+  );
+  assert.equal(
+    cleanStutteredTranscript('um save save play list'),
+    'save playlist'
+  );
+  assert.equal(
+    cleanStutteredTranscript('uh s-spot-spotify 3'),
+    'spotify 3'
+  );
+
+  const stutterPlaylist = parseVoiceCommand(
+    'uh n-n-new play list Cruel Summa den Hotell Calfornia zen Blue n Grin',
+    fullLibrary,
+    null
+  );
+  assert.equal(stutterPlaylist.type, 'new_playlist');
+  assert.equal(stutterPlaylist.tracks.length, 3);
+  assert.equal(stutterPlaylist.tracks[0].title, 'Cruel Summer');
+  assert.equal(stutterPlaylist.tracks[1].title, 'Hotel California');
+  assert.equal(stutterPlaylist.tracks[2].title, 'Blue in Green');
+
+  assert.equal(
+    parseVoiceCommand('noo play list Blue in Green', fullLibrary, null).type,
+    'new_playlist'
+  );
+  assert.equal(
+    parseVoiceCommand('safe play list', fullLibrary, null).type,
+    'save_playlist'
+  );
+  assert.deepEqual(
+    parseVoiceCommand('a race play list 1', fullLibrary, null),
+    { type: 'erase_playlist', number: 1 }
+  );
+
+  const fuzzyDirect = matchTrackByQuery('Crewel Suma', fullLibrary);
+  assert.ok(fuzzyDirect);
+  assert.equal(fuzzyDirect.title, 'Cruel Summer');
+
+  // SpeechRecognition maxAlternatives fallback selection
+  const altPick = parseVoiceAlternatives(
+    ['zzz unrecognized noise', 'NEW PLAYLIST Blue in Green THEN Hotel California'],
+    fullLibrary,
+    null
+  );
+  assert.equal(altPick.action.type, 'new_playlist');
+  assert.equal(altPick.action.tracks.length, 2);
+
+  // 11. 12-slot Spotify Stream Selector (vocal & touch, numeric and label matching)
+  const slots = createDefaultSpotifySlots();
+  assert.equal(slots.length, MAX_SPOTIFY_SLOTS);
+  assert.equal(slots[0].slot, 1);
+  assert.equal(slots[11].slot, 12);
+
+  const parsedSpUrl = parseSpotifyUrl(
+    'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc'
+  );
+  assert.ok(parsedSpUrl);
+  assert.equal(parsedSpUrl.kind, 'playlist');
+  assert.equal(parsedSpUrl.id, '37i9dQZF1DXcBWIGoYBM5M');
+
+  slots[2] = {
+    slot: 3,
+    label: 'Morning Jazz',
+    spotifyUrl: parsedSpUrl.canonicalUrl,
+    spotifyKind: parsedSpUrl.kind,
+    spotifyId: parsedSpUrl.id,
+  };
+
+  assert.deepEqual(
+    parseVoiceCommand('spotty fly 3', fullLibrary, null, slots),
+    { type: 'select_spotify_slot', slotNumber: 3 }
+  );
+  const labelSp = parseVoiceCommand('spot if i morning jazz', fullLibrary, null, slots);
+  assert.equal(labelSp.type, 'select_spotify_slot');
+  if (labelSp.type === 'select_spotify_slot') {
+    assert.equal(labelSp.slotNumber, 3);
+  }
 }
 
 function testCodecHeadersAndExtensions() {

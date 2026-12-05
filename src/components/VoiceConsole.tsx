@@ -23,6 +23,7 @@ const EXAMPLE_COMMANDS = [
   'SAVE PLAYLIST',
   'PLAY 1',
   'PLAY [Song 1] PLAYLIST',
+  'SPOTIFY 1',
   'ERASE PLAYLIST',
 ];
 
@@ -102,12 +103,12 @@ export function VoiceConsole({
           <span>
             {isMicActive
               ? speechSupported
-                ? 'On-device speech listener active · Speak a command'
+                ? 'On-device listener active (stutter & pause tolerant) · Speak a command'
                 : 'Mic gate active · Browser speech API unavailable, use text command input'
               : 'Mic is off · Playback allowed'}
           </span>
           <span className="font-mono text-[11px] text-zinc-500">
-            Resident Edge NLP · No Cloud Voice
+            Fuzzy Edge NLP · No Cloud Voice
           </span>
         </div>
 

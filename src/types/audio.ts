@@ -48,6 +48,24 @@ export interface SavedPlaylist {
   createdAt: number;
 }
 
+export const MAX_SPOTIFY_SLOTS = 12;
+
+export type SpotifyEmbedKind =
+  | 'track'
+  | 'playlist'
+  | 'album'
+  | 'artist'
+  | 'show'
+  | 'episode';
+
+export interface SpotifyStreamSlot {
+  slot: number; // 1..12
+  label: string;
+  spotifyUrl: string;
+  spotifyKind: SpotifyEmbedKind | '';
+  spotifyId: string;
+}
+
 export type OutputDeviceType =
   | 'headphone_jack'
   | 'usb_c'
