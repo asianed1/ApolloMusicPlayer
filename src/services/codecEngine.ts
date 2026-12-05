@@ -189,6 +189,20 @@ export function parseAudioHeaderMetadata(
   };
 }
 
+export async function decodeAiffFromObjectUrl(
+  objectUrl: string,
+  audioCtx: AudioContext
+): Promise<AudioBuffer | null> {
+  try {
+    const res = await fetch(objectUrl);
+    const arrayBuffer = await res.arrayBuffer();
+    const decoded = decodeAiffToAudioBuffer(arrayBuffer, audioCtx);
+    return decoded ? decoded.buffer : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function inspectAndImportAudioFile(
   file: File,
   audioCtx: AudioContext | null

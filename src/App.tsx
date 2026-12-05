@@ -29,6 +29,11 @@ import {
 import { audioEngine, EqBands } from './services/audioEngine';
 import { inspectAndImportAudioFile } from './services/codecEngine';
 import {
+  deleteLocalTrackFromDb,
+  loadLocalTracksFromDb,
+  saveLocalTrackToDb,
+} from './services/localLibraryStore';
+import {
   probeBrowserAudioOutputs,
   reorderRoutePriority,
   resolveActiveOutputRoute,
@@ -77,7 +82,14 @@ interface SpeechRecognitionResultEvent {
 }
 
 const STORAGE_PLAYLISTS_KEY = 'apollo_saved_playlists_v1';
-const STORAGE_SPOTIFY_KEY = 'apollo_spotify_presets_v1';
+const STORAGE_SPOTIFY_KEY = 'apollo_spotify_presets_v2';
+const LEGACY_SPOTIFY_KEY = 'apollo_spotify_presets_v1';
+const REMOVED_LEGACY_SPOTIFY_IDS = new Set([
+  'sp-hotel-california',
+  'sp-cruel-summer',
+  'sp-mozart-lacrimosa',
+]);
+const STORAGE_QUEUE_KEY = 'apollo_active_queue_v1';
 
 function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -89,12 +101,24 @@ function formatTime(sec: number): string {
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('player');
 
-  // Audio Library & Spotify Presets
+  const selectNavTab = useCallback((tab: NavTab) => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  // Audio Library & Spotify Presets (persisted locally via IndexedDB + localStorage)
   const [localTracks, setLocalTracks] = useState<Track[]>(BUILTIN_TRACKS);
   const [spotifyPresets, setSpotifyPresets] = useState<Track[]>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_SPOTIFY_KEY);
-      if (raw) return JSON.parse(raw) as Track[];
+      const rawV2 = localStorage.getItem(STORAGE_SPOTIFY_KEY);
+      if (rawV2) return JSON.parse(rawV2) as Track[];
+      const rawV1 = localStorage.getItem(LEGACY_SPOTIFY_KEY);
+      if (rawV1) {
+        const parsed = JSON.parse(rawV1) as Track[];
+        return parsed.filter((t) => !REMOVED_LEGACY_SPOTIFY_IDS.has(t.id));
+      }
     } catch {
       // ignore storage errors
     }
@@ -107,9 +131,18 @@ export default function App() {
   );
 
   // Active Queue & Saved Numbered Playlists
-  const [queueIds, setQueueIds] = useState<string[]>(() =>
-    BUILTIN_TRACKS.slice(0, 3).map((t) => t.id)
-  );
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_QUEUE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as string[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return BUILTIN_TRACKS.slice(0, 3).map((t) => t.id);
+  });
   const [currentTrackIndex, setCurrentTrackIndex] = useState<number>(0);
   const [activeSavedPlaylistNumber, setActiveSavedPlaylistNumber] = useState<number | null>(null);
 
@@ -209,7 +242,23 @@ export default function App() {
     isMicActiveRef.current = isMicActive;
   }, [isMicActive]);
 
-  // Persist playlists & spotify presets locally
+  // Hydrate persisted imported local tracks from IndexedDB on startup
+  useEffect(() => {
+    let active = true;
+    void loadLocalTracksFromDb().then((stored) => {
+      if (!active || stored.length === 0) return;
+      setLocalTracks((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const fresh = stored.filter((t) => !existingIds.has(t.id));
+        return fresh.length > 0 ? [...prev, ...fresh] : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Persist playlists, active queue & spotify presets locally
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_PLAYLISTS_KEY, JSON.stringify(savedPlaylists));
@@ -225,6 +274,14 @@ export default function App() {
       // ignore
     }
   }, [spotifyPresets]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(queueIds));
+    } catch {
+      // ignore
+    }
+  }, [queueIds]);
 
   // Load resident SpeechSynthesis voices
   useEffect(() => {
@@ -350,16 +407,21 @@ export default function App() {
     );
   }, []);
 
-  // Load initial track cleanly and dispose audio context on unmount
+  const initialLoadedRef = useRef(false);
+
+  // Load initial track cleanly once available and dispose audio context on unmount
   useEffect(() => {
-    if (currentTrack) {
+    if (!initialLoadedRef.current && currentTrack) {
+      initialLoadedRef.current = true;
       pendingTrackRef.current = currentTrack;
       audioEngine.loadTrack(currentTrack, 0);
     }
+  }, [currentTrack]);
+
+  useEffect(() => {
     return () => {
       audioEngine.dispose();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const mediaSessionActionsRef = useRef({
@@ -739,7 +801,7 @@ export default function App() {
         case 'unknown':
         default:
           speakApollo(
-            'Command not recognized. Try NEW PLAYLIST Mozart THEN Hotel California, SAVE PLAYLIST, PLAY 1, or ERASE PLAYLIST.'
+            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max], SAVE PLAYLIST, PLAY 1, or ERASE PLAYLIST.'
           );
       }
     },
@@ -950,7 +1012,7 @@ export default function App() {
       pendingResumeRef.current = true;
       setStatusNotice(`Queued ${track.title}. Toggle Mic off to play.`);
     }
-    setActiveTab('player');
+    selectNavTab('player');
   };
 
   const handleAddToScratchQueue = (track: Track) => {
@@ -1010,7 +1072,7 @@ export default function App() {
       pendingResumeRef.current = true;
       setStatusNotice(`Loaded Playlist ${playlistNumber}. Turn Mic off to play.`);
     }
-    setActiveTab('player');
+    selectNavTab('player');
   };
 
   const handleRequestErasePlaylist = (playlistNumber: number | null) => {
@@ -1030,17 +1092,19 @@ export default function App() {
     const ctx = audioEngine.ensureContext();
     const imported: Track[] = [];
     for (let i = 0; i < files.length; i++) {
-      const trk = await inspectAndImportAudioFile(files[i], ctx);
+      const file = files[i];
+      const trk = await inspectAndImportAudioFile(file, ctx);
+      await saveLocalTrackToDb(trk, file);
       imported.push(trk);
     }
     setLocalTracks((prev) => [...imported, ...prev]);
     if (imported.length > 0) {
       setStatusNotice(
-        `Imported ${imported.length} ${imported.length === 1 ? 'track' : 'tracks'} (${imported
+        `Saved ${imported.length} ${imported.length === 1 ? 'track' : 'tracks'} (${imported
           .map((t) => t.format)
-          .join(', ')}).`
+          .join(', ')}) to device library.`
       );
-      setActiveTab('library');
+      selectNavTab('library');
     }
     e.target.value = '';
   };
@@ -1059,6 +1123,7 @@ export default function App() {
         setSpotifyPresets((prev) => prev.filter((t) => t.id !== track.id));
       } else {
         setLocalTracks((prev) => prev.filter((t) => t.id !== track.id));
+        void deleteLocalTrackFromDb(track.id);
       }
 
       const nextQueueIds = queueIds.filter((id) => id !== track.id);
@@ -1146,7 +1211,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0B0C0E] text-[#F4F4F5] flex flex-col pb-20 md:pb-8">
+    <div className="min-h-screen bg-[#0B0C0E] text-[#F4F4F5] flex flex-col pb-28 md:pb-8">
       {/* Hidden multi-codec local file importer */}
       <input
         ref={fileInputRef}
@@ -1163,7 +1228,7 @@ export default function App() {
           {/* Zone 1: Brand logo & single-line wordmark */}
           <button
             type="button"
-            onClick={() => setActiveTab('player')}
+            onClick={() => selectNavTab('player')}
             className="flex items-center gap-2.5 font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0 text-left"
           >
             <img
@@ -1190,7 +1255,7 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => selectNavTab(item.id)}
                 className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
                   activeTab === item.id
                     ? 'text-zinc-100 border-amber-500'
@@ -1382,11 +1447,11 @@ export default function App() {
                         className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
                       >
                         <Upload className="w-3.5 h-3.5" />
-                        <span>Import Local Files</span>
+                        <span>Import Audio</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setActiveTab('library')}
+                        onClick={() => selectNavTab('library')}
                         className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-zinc-100 text-xs font-medium transition-colors"
                       >
                         Open Library
@@ -1455,7 +1520,7 @@ export default function App() {
 
                 {activeQueue.length === 0 ? (
                   <div className="py-6 text-sm text-zinc-400 border-t border-white/8">
-                    Queue is empty. Say <span className="font-mono text-zinc-200">NEW PLAYLIST</span> followed by songs separated by <span className="font-mono text-zinc-200">THEN</span>.
+                    Queue is empty. Say <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]</span> or add tracks from Library.
                   </div>
                 ) : (
                   <div className="divide-y divide-white/6 border-y border-white/8">
@@ -1515,7 +1580,7 @@ export default function App() {
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('library')}
+                    onClick={() => selectNavTab('library')}
                     className="min-h-[40px] px-3 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -1523,7 +1588,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('playlists')}
+                    onClick={() => selectNavTab('playlists')}
                     className="text-xs text-amber-400 hover:underline whitespace-nowrap"
                   >
                     Saved ({savedPlaylists.length})
@@ -1656,53 +1721,53 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom Thumb-Zone Navigation (56px height + safe-area, total sticky <= 15% viewport) */}
+      {/* Mobile Elevated Dock Navigation (lifted clear of Android system navigation buttons) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-[env(safe-area-inset-bottom)] bg-[#0B0C0E]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-4 items-center"
+        className="md:hidden fixed bottom-4 left-3 right-3 z-40 mb-[env(safe-area-inset-bottom)] min-h-[56px] rounded-2xl bg-[#111317]/95 backdrop-blur-md border border-white/12 shadow-2xl grid grid-cols-4 items-center"
       >
         <button
           type="button"
-          onClick={() => setActiveTab('player')}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 ${
+          onClick={() => selectNavTab('player')}
+          className={`min-h-[56px] py-1.5 touch-manipulation cursor-pointer flex flex-col items-center justify-center gap-0.5 transition-colors ${
             activeTab === 'player' ? 'text-amber-400' : 'text-zinc-400'
           }`}
         >
           {isMicActive ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-          <span className="text-[10px] font-medium">Player</span>
+          <span className="text-[11px] font-medium">Player</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveTab('library')}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 ${
+          onClick={() => selectNavTab('library')}
+          className={`min-h-[56px] py-1.5 touch-manipulation cursor-pointer flex flex-col items-center justify-center gap-0.5 transition-colors ${
             activeTab === 'library' ? 'text-amber-400' : 'text-zinc-400'
           }`}
         >
           <Headphones className="w-5 h-5" />
-          <span className="text-[10px] font-medium">Library</span>
+          <span className="text-[11px] font-medium">Library</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveTab('playlists')}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 ${
+          onClick={() => selectNavTab('playlists')}
+          className={`min-h-[56px] py-1.5 touch-manipulation cursor-pointer flex flex-col items-center justify-center gap-0.5 transition-colors ${
             activeTab === 'playlists' ? 'text-amber-400' : 'text-zinc-400'
           }`}
         >
           <ListMusic className="w-5 h-5" />
-          <span className="text-[10px] font-medium">Playlists</span>
+          <span className="text-[11px] font-medium">Playlists</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveTab('audio')}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 ${
+          onClick={() => selectNavTab('audio')}
+          className={`min-h-[56px] py-1.5 touch-manipulation cursor-pointer flex flex-col items-center justify-center gap-0.5 transition-colors ${
             activeTab === 'audio' ? 'text-amber-400' : 'text-zinc-400'
           }`}
         >
           <Sliders className="w-5 h-5" />
-          <span className="text-[10px] font-medium">Audio</span>
+          <span className="text-[11px] font-medium">Audio</span>
         </button>
       </nav>
     </div>

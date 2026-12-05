@@ -84,7 +84,7 @@ export function LibraryAndPlaylists({
 
         {savedPlaylists.length === 0 ? (
           <div className="rounded-xl border border-white/8 bg-[#111317] p-5 text-sm text-zinc-400">
-            No saved playlists yet. Build a sequence with <span className="font-mono text-zinc-200">NEW PLAYLIST Mozart THEN Hotel California</span> and say <span className="font-mono text-zinc-200">SAVE PLAYLIST</span>.
+            No saved playlists yet. Build a sequence with <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]</span> and say <span className="font-mono text-zinc-200">SAVE PLAYLIST</span>.
           </div>
         ) : (
           <div className="divide-y divide-white/8 border-y border-white/8">
@@ -156,23 +156,13 @@ export function LibraryAndPlaylists({
 
       {/* Multi-Format Audio Library */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-semibold text-zinc-100">
-              Device Audio Library
-            </h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Supports .flac, .alac, .wav, .aiff, .mp3, .aac, .ogg and Spotify presets
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onTriggerFileImport}
-            className="min-h-[44px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-zinc-100 inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import Local Files</span>
-          </button>
+        <div>
+          <h3 className="text-base font-semibold text-zinc-100">
+            Device Audio Library
+          </h3>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Supports .flac, .alac, .wav, .aiff, .mp3, .aac, .ogg and Spotify presets · Use Import Audio above to add files
+          </p>
         </div>
 
         {/* Search & Format Filter Tabs */}
@@ -221,7 +211,7 @@ export function LibraryAndPlaylists({
                 className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Import Local Files</span>
+                <span>Import Audio</span>
               </button>
             )}
           </div>

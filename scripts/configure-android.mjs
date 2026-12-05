@@ -78,16 +78,43 @@ function findMainActivity(dir) {
 const mainActivityPath = findMainActivity(javaDir);
 if (mainActivityPath) {
   let javaSrc = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!javaSrc.includes('setMediaPlaybackRequiresUserGesture')) {
-    javaSrc = javaSrc.replace(
-      'EdgeToEdge.enable(this);',
-      `EdgeToEdge.enable(this);
+  if (!javaSrc.includes('setOnApplyWindowInsetsListener')) {
+    javaSrc = javaSrc
+      .replace(
+        'import androidx.activity.EdgeToEdge;',
+        `import android.graphics.Color;
+import android.view.View;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.SystemBarStyle;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;`
+      )
+      .replace(
+        /super\.onCreate\(savedInstanceState\);\s*EdgeToEdge\.enable\(this\);/m,
+        `EdgeToEdge.enable(
+            this,
+            SystemBarStyle.dark(Color.parseColor("#0B0C0E")),
+            SystemBarStyle.dark(Color.parseColor("#0B0C0E"))
+        );
+        super.onCreate(savedInstanceState);
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(Color.parseColor("#0B0C0E"));
+            ViewCompat.setOnApplyWindowInsetsListener(contentView, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+        }
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
         }`
-    );
+      );
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
-    console.log('Configured MainActivity WebView for hands-free voice playback resume.');
+    console.log('Configured MainActivity WebView insets & hands-free voice playback resume.');
   }
 }
 

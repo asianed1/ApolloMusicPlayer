@@ -289,6 +289,11 @@ function testAssetsAndPackagingConfig() {
     0,
     'BUILTIN_TRACKS must remain empty so no pseudo placeholder audio files are bundled'
   );
+  assert.equal(
+    DEFAULT_SPOTIFY_PRESETS.length,
+    0,
+    'DEFAULT_SPOTIFY_PRESETS must remain empty so removed demo tracks do not appear'
+  );
   const root = process.cwd();
   for (const track of fullLibrary) {
     if (track.coverUrl) {

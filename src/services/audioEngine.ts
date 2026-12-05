@@ -1,4 +1,5 @@
 import { SynthPresetId, Track } from '../types/audio';
+import { decodeAiffFromObjectUrl } from './codecEngine';
 
 interface SynthConfig {
   tempoBpm: number;
@@ -278,6 +279,8 @@ class ApolloAudioEngine {
     if (targetTrack.sourceType === 'local-file') {
       if (targetTrack.audioBuffer) {
         this.startBufferPlayback(targetTrack.audioBuffer, this.currentTimeSec, ctx);
+      } else if (targetTrack.format === 'AIFF' && targetTrack.objectUrl) {
+        void this.decodeAndPlayAiff(targetTrack, this.currentTimeSec, ctx);
       } else if (targetTrack.objectUrl) {
         this.startHtmlAudioPlayback(targetTrack.objectUrl, this.currentTimeSec, ctx);
       }
@@ -286,6 +289,18 @@ class ApolloAudioEngine {
     }
 
     this.startProgressTicker();
+  }
+
+  private async decodeAndPlayAiff(
+    track: Track,
+    offsetSec: number,
+    ctx: AudioContext
+  ) {
+    if (!track.objectUrl) return;
+    const buffer = await decodeAiffFromObjectUrl(track.objectUrl, ctx);
+    if (!buffer || !this.isPlaying || this.currentTrack?.id !== track.id) return;
+    track.audioBuffer = buffer;
+    this.startBufferPlayback(buffer, offsetSec, ctx);
   }
 
   public pause() {

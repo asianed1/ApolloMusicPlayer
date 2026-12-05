@@ -19,10 +19,10 @@ interface VoiceConsoleProps {
 }
 
 const EXAMPLE_COMMANDS = [
-  'NEW PLAYLIST Mozart THEN Hotel California THEN Taylor Swift',
+  'NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]',
   'SAVE PLAYLIST',
   'PLAY 1',
-  'PLAY Hotel California PLAYLIST',
+  'PLAY [Song 1] PLAYLIST',
   'ERASE PLAYLIST',
 ];
 
@@ -155,8 +155,8 @@ export function VoiceConsole({
             onChange={(e) => setManualCommand(e.target.value)}
             placeholder={
               isMicActive
-                ? 'Speak or enter voice command (e.g. NEW PLAYLIST Mozart THEN Hotel California)'
-                : 'Enable Mic above or enter a voice command to test...'
+                ? 'Speak or type e.g. NEW PLAYLIST [Song 1] THEN [Song 2] THEN [...Song 10 max]'
+                : 'Enable Mic above or enter a voice command...'
             }
             className="flex-1 h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
           />
@@ -176,7 +176,13 @@ export function VoiceConsole({
             <button
               key={cmd}
               type="button"
-              onClick={() => onSubmitVoiceText(cmd)}
+              onClick={() => {
+                if (cmd.includes('[')) {
+                  setManualCommand(cmd);
+                } else {
+                  onSubmitVoiceText(cmd);
+                }
+              }}
               className="min-h-[36px] px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/10 text-left text-[11px] font-mono text-zinc-300 transition-colors"
             >
               {cmd}

@@ -3,56 +3,7 @@ import { OutputRoute, Track } from '../types/audio';
 // No pseudo or placeholder local audio files are bundled; users import real audio files from their device.
 export const BUILTIN_TRACKS: Track[] = [];
 
-export const DEFAULT_SPOTIFY_PRESETS: Track[] = [
-  {
-    id: 'sp-hotel-california',
-    title: 'Hotel California (Spotify Stream)',
-    artist: 'Eagles',
-    album: 'Spotify Preset',
-    genre: 'Classic Rock',
-    format: 'SPOTIFY',
-    codec: 'Spotify Ogg Vorbis 320kbps',
-    sampleRate: 44100,
-    bitDepth: 16,
-    bitrateKbps: 320,
-    durationSec: 391,
-    coverUrl: '/src/assets/images/album_rock_california_1796435944027.jpg',
-    sourceType: 'spotify-preset',
-    spotifyUri: 'spotify:track:40riOy7x9W7GXjyGp4pjAv',
-  },
-  {
-    id: 'sp-cruel-summer',
-    title: 'Cruel Summer (Spotify Stream)',
-    artist: 'Taylor Swift',
-    album: 'Spotify Preset',
-    genre: 'Pop',
-    format: 'SPOTIFY',
-    codec: 'Spotify Ogg Vorbis 320kbps',
-    sampleRate: 44100,
-    bitDepth: 16,
-    bitrateKbps: 320,
-    durationSec: 178,
-    coverUrl: '/src/assets/images/album_pop_neon_1796435944953.jpg',
-    sourceType: 'spotify-preset',
-    spotifyUri: 'spotify:track:1BxfuPKGuaTgP7aM0Bbdwr',
-  },
-  {
-    id: 'sp-mozart-lacrimosa',
-    title: 'Mozart: Requiem - Lacrimosa (Spotify Stream)',
-    artist: 'Mozart',
-    album: 'Spotify Preset',
-    genre: 'Classical',
-    format: 'SPOTIFY',
-    codec: 'Spotify Ogg Vorbis 320kbps',
-    sampleRate: 44100,
-    bitDepth: 16,
-    bitrateKbps: 320,
-    durationSec: 215,
-    coverUrl: '/src/assets/images/album_classical_mozart_1796435945698.jpg',
-    sourceType: 'spotify-preset',
-    spotifyUri: 'spotify:track:1UvaZaHkh3D9AkmBWP687F',
-  },
-];
+export const DEFAULT_SPOTIFY_PRESETS: Track[] = [];
 
 export const DEFAULT_OUTPUT_ROUTES: OutputRoute[] = [
   {
