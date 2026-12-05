@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Check, Edit3, ExternalLink, Radio, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Edit3, ExternalLink, Radio, Trash2, X } from 'lucide-react';
 import {
   MAX_SPOTIFY_SLOTS,
   SpotifyEmbedKind,
@@ -48,7 +48,7 @@ export function parseSpotifyUrl(
     };
   }
   const urlMatch = trimmed.match(
-    /open\.spotify\.com\/(?:intl-[a-z-]+\/)?(track|playlist|album|artist|show|episode)\/([a-zA-Z0-9]+)/
+    /open\.spotify\.com\/(?:(?:embed|intl-[a-z-]+|user\/[^/]+)\/)*(track|playlist|album|artist|show|episode)\/([a-zA-Z0-9]+)/
   );
   if (urlMatch) {
     const kind = urlMatch[1] as SpotifyEmbedKind;
@@ -70,30 +70,64 @@ export function SpotifyPresetPlayer({
   onSaveSlot,
   onClearSlot,
 }: SpotifyPresetPlayerProps) {
-  const [editingSlot, setEditingSlot] = useState<number>(1);
+  const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const [labelInput, setLabelInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const editorCardRef = useRef<HTMLDivElement | null>(null);
 
   const activeSlot =
     activeSlotNumber !== null
       ? slots.find((s) => s.slot === activeSlotNumber && Boolean(s.spotifyUrl)) ?? null
       : null;
 
+  useEffect(() => {
+    if (editingSlot !== null) {
+      editorCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const timer = window.setTimeout(() => {
+        labelInputRef.current?.focus();
+      }, 60);
+      return () => window.clearTimeout(timer);
+    }
+  }, [editingSlot]);
+
   const openEditorForSlot = (slot: SpotifyStreamSlot) => {
+    if (editingSlot === slot.slot) {
+      setEditingSlot(null);
+      setErrorMsg(null);
+      return;
+    }
     setEditingSlot(slot.slot);
     setLabelInput(slot.label);
     setUrlInput(slot.spotifyUrl);
     setErrorMsg(null);
   };
 
+  const closeEditor = () => {
+    setEditingSlot(null);
+    setLabelInput('');
+    setUrlInput('');
+    setErrorMsg(null);
+  };
+
   const handleSaveSlot = (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingSlot === null) return;
     setErrorMsg(null);
+
+    if (/spotify\.link\//i.test(urlInput)) {
+      setErrorMsg(
+        'Short spotify.link URLs cannot be embedded directly. Open the link in a browser and copy the full open.spotify.com/... URL.'
+      );
+      return;
+    }
+
     const parsed = parseSpotifyUrl(urlInput);
     if (!parsed) {
       setErrorMsg(
-        'Enter a valid Spotify track, album, playlist, artist, or show URL.'
+        'Enter a valid Spotify URL (e.g. https://open.spotify.com/playlist/... or track/...).'
       );
       return;
     }
@@ -103,12 +137,7 @@ export function SpotifyPresetPlayer({
       `Spotify ${parsed.kind.charAt(0).toUpperCase() + parsed.kind.slice(1)} #${editingSlot}`;
 
     onSaveSlot(editingSlot, cleanLabel, parsed.canonicalUrl, parsed.kind, parsed.id);
-    setLabelInput('');
-    setUrlInput('');
-    const nextEmpty = slots.find((s) => s.slot !== editingSlot && !s.spotifyUrl);
-    if (nextEmpty) {
-      setEditingSlot(nextEmpty.slot);
-    }
+    closeEditor();
   };
 
   const configuredCount = slots.filter((s) => Boolean(s.spotifyUrl)).length;
@@ -121,7 +150,7 @@ export function SpotifyPresetPlayer({
             Spotify Stream Selector (12 Slots)
           </h3>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Program up to 12 direct Spotify URLs (not queue-adjustable; Spotify account required). Tap a slot or say “SPOTIFY [1–12]” or “SPOTIFY [label]”.
+            Program up to 12 direct Spotify URLs (not queue-adjustable; Spotify account required). Tap an empty slot or edit icon to program, or say “SPOTIFY [1–12]”.
           </p>
         </div>
         <span className="font-mono text-xs tabular-nums text-zinc-400 shrink-0">
@@ -162,7 +191,7 @@ export function SpotifyPresetPlayer({
         </div>
       )}
 
-      {/* 12 Fixed User-Programmable Slots */}
+      {/* 12 Fixed User-Programmable Slots with Inline Editor */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {slots.map((slot) => {
           const isProgrammed = Boolean(slot.spotifyUrl);
@@ -172,149 +201,158 @@ export function SpotifyPresetPlayer({
           return (
             <div
               key={slot.slot}
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
-                isActive
-                  ? 'border-amber-500/60 bg-amber-500/10'
-                  : isEditingThis
-                    ? 'border-white/25 bg-[#161920]'
-                    : 'border-white/8 bg-[#111317]'
+              ref={isEditingThis ? editorCardRef : undefined}
+              className={`rounded-xl border transition-colors ${
+                isEditingThis
+                  ? 'sm:col-span-2 border-amber-500/60 bg-[#161920] p-3 space-y-3'
+                  : isActive
+                    ? 'border-amber-500/60 bg-amber-500/10 px-3 py-2'
+                    : 'border-white/8 bg-[#111317] px-3 py-2'
               }`}
             >
-              <button
-                type="button"
-                onClick={() => {
-                  if (isProgrammed) {
-                    onSelectSlot(slot.slot);
-                  } else {
-                    openEditorForSlot(slot);
-                  }
-                }}
-                className="flex-1 min-w-0 min-h-[44px] flex items-center gap-2.5 text-left"
-              >
-                <span
-                  className={`font-mono text-xs tabular-nums w-6 shrink-0 ${
-                    isActive
-                      ? 'text-amber-400 font-semibold'
-                      : isProgrammed
-                        ? 'text-zinc-300'
-                        : 'text-zinc-500'
-                  }`}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isProgrammed && !isEditingThis) {
+                      onSelectSlot(slot.slot);
+                    } else {
+                      openEditorForSlot(slot);
+                    }
+                  }}
+                  className="flex-1 min-w-0 min-h-[44px] touch-manipulation cursor-pointer flex items-center gap-2.5 text-left"
                 >
-                  {slot.slot.toString().padStart(2, '0')}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p
-                    className={`text-xs font-medium truncate ${
-                      isActive
-                        ? 'text-amber-300'
+                  <span
+                    className={`font-mono text-xs tabular-nums w-6 shrink-0 ${
+                      isActive || isEditingThis
+                        ? 'text-amber-400 font-semibold'
                         : isProgrammed
-                          ? 'text-zinc-100'
+                          ? 'text-zinc-300'
                           : 'text-zinc-500'
                     }`}
                   >
-                    {isProgrammed ? slot.label : 'Empty slot · Tap to program'}
-                  </p>
-                  {isProgrammed && (
-                    <p className="text-[11px] text-zinc-400 font-mono truncate">
-                      Spotify {slot.spotifyKind}
+                    {slot.slot.toString().padStart(2, '0')}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-xs font-medium truncate ${
+                        isActive
+                          ? 'text-amber-300'
+                          : isProgrammed
+                            ? 'text-zinc-100'
+                            : 'text-zinc-400'
+                      }`}
+                    >
+                      {isEditingThis
+                        ? `Programming Slot #${slot.slot.toString().padStart(2, '0')}`
+                        : isProgrammed
+                          ? slot.label
+                          : 'Empty slot · Tap to program'}
                     </p>
+                    {isProgrammed && !isEditingThis && (
+                      <p className="text-[11px] text-zinc-400 font-mono truncate">
+                        Spotify {slot.spotifyKind}
+                      </p>
+                    )}
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditorForSlot(slot);
+                    }}
+                    aria-label={
+                      isEditingThis
+                        ? `Close editor for Spotify slot ${slot.slot}`
+                        : `Program or edit Spotify slot ${slot.slot}`
+                    }
+                    className={`min-h-[44px] min-w-[44px] rounded-lg touch-manipulation cursor-pointer flex items-center justify-center transition-colors ${
+                      isEditingThis
+                        ? 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                        : 'bg-white/5 hover:bg-white/12 text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {isEditingThis ? (
+                      <X className="w-4 h-4" />
+                    ) : (
+                      <Edit3 className="w-4 h-4" />
+                    )}
+                  </button>
+                  {isProgrammed && !isEditingThis && (
+                    <>
+                      <a
+                        href={slot.spotifyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Open Spotify slot ${slot.slot} externally`}
+                        className="min-h-[44px] min-w-[44px] rounded-lg hover:bg-white/10 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onClearSlot(slot.slot);
+                        }}
+                        aria-label={`Clear Spotify slot ${slot.slot}`}
+                        className="min-h-[44px] min-w-[44px] rounded-lg touch-manipulation cursor-pointer hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
                   )}
                 </div>
-              </button>
+              </div>
 
-              <div className="flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openEditorForSlot(slot)}
-                  aria-label={`Program or edit Spotify slot ${slot.slot}`}
-                  className="min-h-[40px] min-w-[36px] rounded-lg hover:bg-white/10 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
-                {isProgrammed && (
-                  <>
-                    <a
-                      href={slot.spotifyUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={`Open Spotify slot ${slot.slot} externally`}
-                      className="min-h-[40px] min-w-[36px] rounded-lg hover:bg-white/10 text-zinc-400 hover:text-zinc-100 flex items-center justify-center transition-colors"
+              {/* Inline Slot Editor Form — appears directly inside the tapped slot */}
+              {isEditingThis && (
+                <form onSubmit={handleSaveSlot} className="space-y-2.5 pt-2 border-t border-white/10">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      ref={labelInputRef}
+                      type="text"
+                      value={labelInput}
+                      onChange={(e) => setLabelInput(e.target.value)}
+                      placeholder="Voice/display name (e.g. Morning Jazz)"
+                      className="w-full h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/15 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                    <input
+                      type="text"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="https://open.spotify.com/..."
+                      className="w-full h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/15 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap touch-manipulation cursor-pointer"
                     >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </a>
+                      <Check className="w-4 h-4" />
+                      <span>Save Slot #{slot.slot.toString().padStart(2, '0')}</span>
+                    </button>
                     <button
                       type="button"
-                      onClick={() => onClearSlot(slot.slot)}
-                      aria-label={`Clear Spotify slot ${slot.slot}`}
-                      className="min-h-[40px] min-w-[36px] rounded-lg hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                      onClick={closeEditor}
+                      className="min-h-[44px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-zinc-200 text-xs font-medium transition-colors whitespace-nowrap touch-manipulation cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      Cancel
                     </button>
-                  </>
-                )}
-              </div>
+                  </div>
+                </form>
+              )}
             </div>
           );
         })}
       </div>
-
-      {/* Slot Programmer Form */}
-      <form
-        onSubmit={handleSaveSlot}
-        className="rounded-xl border border-white/8 bg-[#111317] p-3.5 space-y-2.5"
-      >
-        <div className="flex items-center justify-between gap-3">
-          <label
-            htmlFor="spotify-slot-select"
-            className="text-xs font-medium text-zinc-200"
-          >
-            Program Spotify Slot
-          </label>
-          <select
-            id="spotify-slot-select"
-            value={editingSlot}
-            onChange={(e) => {
-              const chosen = slots.find((s) => s.slot === Number(e.target.value));
-              if (chosen) openEditorForSlot(chosen);
-            }}
-            className="h-9 px-2.5 rounded-lg bg-[#0B0C0E] border border-white/12 text-xs font-mono text-zinc-100 focus:outline-none focus:border-amber-500"
-          >
-            {slots.map((s) => (
-              <option key={s.slot} value={s.slot}>
-                Slot {s.slot.toString().padStart(2, '0')}
-                {s.label ? ` · ${s.label}` : ' (Empty)'}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <input
-            type="text"
-            value={labelInput}
-            onChange={(e) => setLabelInput(e.target.value)}
-            placeholder="Voice/display name (e.g. Morning Jazz)"
-            className="w-full h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-          />
-          <input
-            type="text"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="https://open.spotify.com/..."
-            className="w-full h-11 px-3 rounded-lg bg-[#0B0C0E] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-          />
-        </div>
-
-        {errorMsg && <p className="text-xs text-rose-400">{errorMsg}</p>}
-
-        <button
-          type="submit"
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-        >
-          <Check className="w-4 h-4" />
-          <span>Save to Slot #{editingSlot.toString().padStart(2, '0')}</span>
-        </button>
-      </form>
     </section>
   );
 }

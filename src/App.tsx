@@ -1753,18 +1753,10 @@ export default function App() {
                         No track loaded in the active playlist.
                       </p>
                       <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                        Import local audio files (.mp3, .flac, .wav, .aiff, .alac, .aac, .ogg) from your device, or select a programmable Spotify stream slot below.
+                        Use Import Audio in the top bar to add local files (.mp3, .flac, .wav, .aiff, .alac, .aac, .ogg), or select a programmable Spotify stream slot below.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>Import Audio</span>
-                      </button>
                       <button
                         type="button"
                         onClick={() => selectNavTab('library')}
@@ -1963,7 +1955,6 @@ export default function App() {
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
               onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
               onDeleteTrack={handleDeleteTrack}
-              onTriggerFileImport={() => fileInputRef.current?.click()}
             />
           </div>
         )}
@@ -1985,7 +1976,6 @@ export default function App() {
                 onPlaySavedPlaylist={handlePlaySavedPlaylist}
                 onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
                 onDeleteTrack={handleDeleteTrack}
-                onTriggerFileImport={() => fileInputRef.current?.click()}
               />
             </div>
             <div className="lg:col-span-5 rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
