@@ -19,9 +19,68 @@ import {
   MAX_PLAYLIST_SONGS,
   parseVoiceCommand,
 } from '../src/services/voiceEngine';
-import { PendingConfirmation, SavedPlaylist } from '../src/types/audio';
+import { PendingConfirmation, SavedPlaylist, Track } from '../src/types/audio';
 
-const fullLibrary = [...BUILTIN_TRACKS, ...DEFAULT_SPOTIFY_PRESETS];
+const TEST_LOCAL_TRACKS: Track[] = [
+  {
+    id: 'test-mozart',
+    title: 'Piano Sonata No. 16 in C Major, K. 545',
+    artist: 'Mozart',
+    album: 'Salzburg Archive',
+    genre: 'Classical',
+    format: 'FLAC',
+    codec: 'FLAC Lossless',
+    sampleRate: 96000,
+    bitDepth: 24,
+    bitrateKbps: 2840,
+    durationSec: 184,
+    sourceType: 'local-file',
+  },
+  {
+    id: 'test-hotel-california',
+    title: 'Hotel California',
+    artist: 'Eagles',
+    album: 'Canyon Masters',
+    genre: 'Classic Rock',
+    format: 'ALAC',
+    codec: 'Apple Lossless (ALAC)',
+    sampleRate: 96000,
+    bitDepth: 24,
+    bitrateKbps: 2910,
+    durationSec: 212,
+    sourceType: 'local-file',
+  },
+  {
+    id: 'test-taylor',
+    title: 'Cruel Summer',
+    artist: 'Taylor Swift',
+    album: 'Lover',
+    genre: 'Pop',
+    format: 'WAV',
+    codec: 'Uncompressed PCM (WAV)',
+    sampleRate: 48000,
+    bitDepth: 24,
+    bitrateKbps: 2304,
+    durationSec: 178,
+    sourceType: 'local-file',
+  },
+  {
+    id: 'test-jazz',
+    title: 'Blue in Green',
+    artist: 'Miles Davis',
+    album: 'Midnight Sessions',
+    genre: 'Jazz',
+    format: 'FLAC',
+    codec: 'FLAC Hi-Res',
+    sampleRate: 192000,
+    bitDepth: 24,
+    bitrateKbps: 5120,
+    durationSec: 205,
+    sourceType: 'local-file',
+  },
+];
+
+const fullLibrary = [...TEST_LOCAL_TRACKS, ...DEFAULT_SPOTIFY_PRESETS];
 
 function testVoiceCommands() {
   // 1. NEW PLAYLIST ... THEN ...
@@ -96,7 +155,11 @@ function testVoiceCommands() {
     {
       number: 1,
       name: 'Road Trip',
-      trackIds: [BUILTIN_TRACKS[0].id, BUILTIN_TRACKS[1].id, BUILTIN_TRACKS[2].id],
+      trackIds: [
+        TEST_LOCAL_TRACKS[0].id,
+        TEST_LOCAL_TRACKS[1].id,
+        TEST_LOCAL_TRACKS[2].id,
+      ],
       createdAt: 1,
     },
   ];
@@ -221,6 +284,11 @@ function testHardwarePriorityRouting() {
 }
 
 function testAssetsAndPackagingConfig() {
+  assert.equal(
+    BUILTIN_TRACKS.length,
+    0,
+    'BUILTIN_TRACKS must remain empty so no pseudo placeholder audio files are bundled'
+  );
   const root = process.cwd();
   for (const track of fullLibrary) {
     if (track.coverUrl) {

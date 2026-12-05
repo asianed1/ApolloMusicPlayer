@@ -13,6 +13,7 @@ interface LibraryAndPlaylistsProps {
   onAddToScratchQueue: (track: Track) => void;
   onPlaySavedPlaylist: (playlistNumber: number, startTrackId?: string) => void;
   onRequestErasePlaylist: (playlistNumber: number) => void;
+  onDeleteTrack: (track: Track) => void;
   onTriggerFileImport: () => void;
 }
 
@@ -44,6 +45,7 @@ export function LibraryAndPlaylists({
   onAddToScratchQueue,
   onPlaySavedPlaylist,
   onRequestErasePlaylist,
+  onDeleteTrack,
   onTriggerFileImport,
 }: LibraryAndPlaylistsProps) {
   const [search, setSearch] = useState('');
@@ -206,8 +208,22 @@ export function LibraryAndPlaylists({
 
         {/* Track Rows */}
         {filteredTracks.length === 0 ? (
-          <div className="py-8 text-center text-sm text-zinc-400 border-y border-white/8">
-            No tracks match your filter.
+          <div className="py-8 text-center text-sm text-zinc-400 border-y border-white/8 space-y-3">
+            <p>
+              {library.length === 0
+                ? 'No audio files in library yet. Import .mp3, .flac, .wav, .aiff, .alac, .aac, or .ogg files from your device.'
+                : 'No tracks match your filter.'}
+            </p>
+            {library.length === 0 && (
+              <button
+                type="button"
+                onClick={onTriggerFileImport}
+                className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import Local Files</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-white/6 border-y border-white/8">
@@ -270,6 +286,14 @@ export function LibraryAndPlaylists({
                       }`}
                     >
                       <ListPlus className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTrack(track)}
+                      aria-label={`Delete ${track.title} from library`}
+                      className="min-h-[44px] min-w-[44px] rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>

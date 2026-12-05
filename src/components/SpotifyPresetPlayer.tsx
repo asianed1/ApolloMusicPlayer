@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ExternalLink, Plus, Radio } from 'lucide-react';
+import { ExternalLink, Plus, Radio, Trash2 } from 'lucide-react';
 import { Track } from '../types/audio';
 
 interface SpotifyPresetPlayerProps {
@@ -8,6 +8,7 @@ interface SpotifyPresetPlayerProps {
   isPlaying: boolean;
   spotifyPresets: Track[];
   onAddSpotifyPreset: (track: Track) => void;
+  onDeleteSpotifyPreset: (track: Track) => void;
   onSelectTrack: (track: Track) => void;
 }
 
@@ -30,6 +31,7 @@ export function SpotifyPresetPlayer({
   isPlaying,
   spotifyPresets,
   onAddSpotifyPreset,
+  onDeleteSpotifyPreset,
   onSelectTrack,
 }: SpotifyPresetPlayerProps) {
   const [urlInput, setUrlInput] = useState('');
@@ -131,19 +133,29 @@ export function SpotifyPresetPlayer({
                   {preset.artist} · {preset.codec}
                 </span>
               </button>
-              <a
-                href={
-                  preset.spotifyUri
-                    ? `https://open.spotify.com/${preset.spotifyUri.split(':')[1]}/${preset.spotifyUri.split(':')[2]}`
-                    : 'https://open.spotify.com'
-                }
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open ${preset.title} in Spotify`}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 transition-colors"
-              >
-                <ExternalLink className="w-4 h-4" />
-              </a>
+              <div className="flex items-center gap-1 shrink-0">
+                <a
+                  href={
+                    preset.spotifyUri
+                      ? `https://open.spotify.com/${preset.spotifyUri.split(':')[1]}/${preset.spotifyUri.split(':')[2]}`
+                      : 'https://open.spotify.com'
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={`Open ${preset.title} in Spotify`}
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center text-zinc-400 hover:text-zinc-100 transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => onDeleteSpotifyPreset(preset)}
+                  aria-label={`Delete ${preset.title} preset`}
+                  className="min-h-[44px] min-w-[44px] rounded-lg hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           );
         })}

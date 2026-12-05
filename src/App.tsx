@@ -107,11 +107,9 @@ export default function App() {
   );
 
   // Active Queue & Saved Numbered Playlists
-  const [queueIds, setQueueIds] = useState<string[]>([
-    BUILTIN_TRACKS[0].id,
-    BUILTIN_TRACKS[1].id,
-    BUILTIN_TRACKS[2].id,
-  ]);
+  const [queueIds, setQueueIds] = useState<string[]>(() =>
+    BUILTIN_TRACKS.slice(0, 3).map((t) => t.id)
+  );
   const [currentTrackIndex, setCurrentTrackIndex] = useState<number>(0);
   const [activeSavedPlaylistNumber, setActiveSavedPlaylistNumber] = useState<number | null>(null);
 
@@ -1047,6 +1045,79 @@ export default function App() {
     e.target.value = '';
   };
 
+  const handleDeleteTrack = useCallback(
+    (track: Track) => {
+      if (track.objectUrl) {
+        try {
+          URL.revokeObjectURL(track.objectUrl);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (track.sourceType === 'spotify-preset') {
+        setSpotifyPresets((prev) => prev.filter((t) => t.id !== track.id));
+      } else {
+        setLocalTracks((prev) => prev.filter((t) => t.id !== track.id));
+      }
+
+      const nextQueueIds = queueIds.filter((id) => id !== track.id);
+      setQueueIds(nextQueueIds);
+
+      if (currentTrack?.id === track.id) {
+        audioEngine.pause();
+        setIsPlaying(false);
+        pendingResumeRef.current = false;
+        pendingTrackRef.current = null;
+        setCurrentTimeSec(0);
+        const nextIdx = Math.min(
+          Math.max(0, currentTrackIndex),
+          Math.max(0, nextQueueIds.length - 1)
+        );
+        setCurrentTrackIndex(nextIdx);
+        const nextId = nextQueueIds[nextIdx];
+        const nextTrack = nextId
+          ? fullLibrary.find((t) => t.id === nextId && t.id !== track.id)
+          : undefined;
+        if (nextTrack) {
+          pendingTrackRef.current = nextTrack;
+          audioEngine.loadTrack(nextTrack, 0);
+        }
+      } else {
+        const removedBeforeCurrent = queueIds
+          .slice(0, currentTrackIndex)
+          .filter((id) => id === track.id).length;
+        if (removedBeforeCurrent > 0) {
+          setCurrentTrackIndex((idx) => Math.max(0, idx - removedBeforeCurrent));
+        }
+      }
+
+      const nextSaved = savedPlaylists
+        .map((pl) => ({
+          ...pl,
+          trackIds: pl.trackIds.filter((id) => id !== track.id),
+        }))
+        .filter((pl) => pl.trackIds.length > 0);
+      setSavedPlaylists(nextSaved);
+      if (
+        activeSavedPlaylistNumber !== null &&
+        !nextSaved.some((pl) => pl.number === activeSavedPlaylistNumber)
+      ) {
+        setActiveSavedPlaylistNumber(null);
+      }
+
+      setStatusNotice(`Deleted "${track.title}" from library.`);
+    },
+    [
+      activeSavedPlaylistNumber,
+      currentTrack?.id,
+      currentTrackIndex,
+      fullLibrary,
+      queueIds,
+      savedPlaylists,
+    ]
+  );
+
   const handleRefreshOutputs = async () => {
     const res = await probeBrowserAudioOutputs(routes);
     setRoutes(res.routes);
@@ -1295,13 +1366,32 @@ export default function App() {
                     </div>
                   </>
                 ) : (
-                  <div className="py-10 text-center space-y-3">
-                    <p className="text-sm text-zinc-300">
-                      Active playlist is empty.
-                    </p>
-                    <p className="text-xs text-zinc-400">
-                      Toggle Mic On and say “NEW PLAYLIST Mozart THEN Hotel California” or pick tracks from Library.
-                    </p>
+                  <div className="py-10 text-center space-y-4">
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-medium text-zinc-200">
+                        No track loaded in the active playlist.
+                      </p>
+                      <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                        Import local audio files (.mp3, .flac, .wav, .aiff, .alac, .aac, .ogg) from your device, or pick a Spotify stream preset.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import Local Files</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('library')}
+                        className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-zinc-100 text-xs font-medium transition-colors"
+                      >
+                        Open Library
+                      </button>
+                    </div>
                   </div>
                 )}
               </section>
@@ -1452,6 +1542,7 @@ export default function App() {
                     setSpotifyPresets((prev) => [preset, ...prev]);
                     setStatusNotice(`Saved Spotify preset: ${preset.title}`);
                   }}
+                  onDeleteSpotifyPreset={handleDeleteTrack}
                   onSelectTrack={handlePlayLibraryTrack}
                 />
               </div>
@@ -1472,6 +1563,7 @@ export default function App() {
               onAddToScratchQueue={handleAddToScratchQueue}
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
               onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
+              onDeleteTrack={handleDeleteTrack}
               onTriggerFileImport={() => fileInputRef.current?.click()}
             />
           </div>
@@ -1491,6 +1583,7 @@ export default function App() {
                 onAddToScratchQueue={handleAddToScratchQueue}
                 onPlaySavedPlaylist={handlePlaySavedPlaylist}
                 onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
+                onDeleteTrack={handleDeleteTrack}
                 onTriggerFileImport={() => fileInputRef.current?.click()}
               />
             </div>
@@ -1503,6 +1596,7 @@ export default function App() {
                 onAddSpotifyPreset={(preset) => {
                   setSpotifyPresets((prev) => [preset, ...prev]);
                 }}
+                onDeleteSpotifyPreset={handleDeleteTrack}
                 onSelectTrack={handlePlayLibraryTrack}
               />
             </div>
