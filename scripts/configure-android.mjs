@@ -603,7 +603,6 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
     private static final String ROOT_ID = "__ROOT__";
     private static final String NODE_ALL_TRACKS = "__ALL_TRACKS__";
     private static final String NODE_PLAYLISTS = "__PLAYLISTS__";
-    private static final String NODE_SPOTIFY_NOTICE = "__SPOTIFY_NOTICE__";
     private static final String NODE_EMPTY_INFO = "__EMPTY_INFO__";
     private static final String PLAYLIST_PREFIX = "__PLAYLIST_";
     private static final String CHANNEL_ID = "apollo_auto_playback";
@@ -754,13 +753,6 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 .setSubtitle(catalog.playlists.size() + " saved playlists")
                 .build();
             items.add(new MediaBrowserCompat.MediaItem(playlistsNode, MediaBrowserCompat.MediaItem.FLAG_BROWSABLE));
-
-            MediaDescriptionCompat spotifyNoticeNode = new MediaDescriptionCompat.Builder()
-                .setMediaId(NODE_SPOTIFY_NOTICE)
-                .setTitle("Spotify Streams Disabled in Android Auto")
-                .setSubtitle("Spotify web streams are disabled in Android Auto. Play local tracks & saved playlists.")
-                .build();
-            items.add(new MediaBrowserCompat.MediaItem(spotifyNoticeNode, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE));
 
             result.sendResult(items);
             return;
@@ -1179,16 +1171,6 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         public void onPlayFromMediaId(String mediaId, Bundle extras) {
             if (mediaId == null || mediaId.isEmpty()) return;
 
-            if (NODE_SPOTIFY_NOTICE.equals(mediaId)) {
-                pausePlayback();
-                updatePlaybackState(
-                    PlaybackStateCompat.STATE_ERROR,
-                    0L,
-                    "Spotify Streams are disabled in Android Auto. Play local library tracks or saved playlists."
-                );
-                return;
-            }
-
             if (NODE_EMPTY_INFO.equals(mediaId)) {
                 pausePlayback();
                 updatePlaybackState(
@@ -1243,15 +1225,6 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         @Override
         public void onPlayFromSearch(String query, Bundle extras) {
             String normalized = query == null ? "" : query.trim().toLowerCase(Locale.US);
-            if (normalized.contains("spotify")) {
-                pausePlayback();
-                updatePlaybackState(
-                    PlaybackStateCompat.STATE_ERROR,
-                    0L,
-                    "Spotify Streams are disabled in Android Auto. Play local tracks or saved playlists instead."
-                );
-                return;
-            }
 
             ApolloAutoStore.CatalogData catalog = ApolloAutoStore.loadCatalog(ApolloAutoMediaService.this);
             if (normalized.isEmpty()) {

@@ -23,7 +23,6 @@ const EXAMPLE_COMMANDS = [
   'SAVE PLAYLIST',
   'PLAY 1',
   'PLAY [Song 1] PLAYLIST',
-  'SPOTIFY 1',
   'ERASE PLAYLIST',
 ];
 

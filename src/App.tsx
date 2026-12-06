@@ -21,11 +21,6 @@ import {
 import { HardwareRoutingPanel } from './components/HardwareRoutingPanel';
 import { LibraryAndPlaylists } from './components/LibraryAndPlaylists';
 import { SpectrumVisualizer } from './components/SpectrumVisualizer';
-import {
-  createDefaultSpotifySlots,
-  parseSpotifyUrl,
-  SpotifyPresetPlayer,
-} from './components/SpotifyPresetPlayer';
 import { VoiceConsole } from './components/VoiceConsole';
 import { BUILTIN_TRACKS, DEFAULT_OUTPUT_ROUTES } from './data/library';
 import { audioEngine, EqBands } from './services/audioEngine';
@@ -58,14 +53,11 @@ import {
 } from './services/voiceEngine';
 import {
   BatteryState,
-  MAX_SPOTIFY_SLOTS,
   OutputDeviceType,
   OutputRoute,
   PendingConfirmation,
   PowerMode,
   SavedPlaylist,
-  SpotifyEmbedKind,
-  SpotifyStreamSlot,
   Track,
   VoiceLogEntry,
 } from './types/audio';
@@ -104,14 +96,6 @@ interface SpeechRecognitionResultEvent {
 }
 
 const STORAGE_PLAYLISTS_KEY = 'apollo_saved_playlists_v1';
-const STORAGE_SPOTIFY_SLOTS_KEY = 'apollo_spotify_slots_v1';
-const LEGACY_SPOTIFY_V2_KEY = 'apollo_spotify_presets_v2';
-const LEGACY_SPOTIFY_KEY = 'apollo_spotify_presets_v1';
-const REMOVED_LEGACY_SPOTIFY_IDS = new Set([
-  'sp-hotel-california',
-  'sp-cruel-summer',
-  'sp-mozart-lacrimosa',
-]);
 const STORAGE_QUEUE_KEY = 'apollo_active_queue_v1';
 const VOICE_PAUSE_BUFFER_MS = 1400;
 
@@ -132,57 +116,8 @@ export default function App() {
     }
   }, []);
 
-  // Audio Library (local device files via IndexedDB) & 12 fixed Spotify Stream Slots (not queue-adjustable)
+  // Audio Library (local device files via IndexedDB)
   const [localTracks, setLocalTracks] = useState<Track[]>(BUILTIN_TRACKS);
-  const [spotifySlots, setSpotifySlots] = useState<SpotifyStreamSlot[]>(() => {
-    const defaults = createDefaultSpotifySlots();
-    try {
-      const rawSlots = localStorage.getItem(STORAGE_SPOTIFY_SLOTS_KEY);
-      if (rawSlots) {
-        const parsed = JSON.parse(rawSlots) as Partial<SpotifyStreamSlot>[];
-        if (Array.isArray(parsed)) {
-          return defaults.map((def) => {
-            const match = parsed.find((s) => s.slot === def.slot);
-            if (!match || !match.spotifyUrl) return def;
-            return {
-              slot: def.slot,
-              label: match.label ?? '',
-              spotifyUrl: match.spotifyUrl ?? '',
-              spotifyKind: match.spotifyKind ?? '',
-              spotifyId: match.spotifyId ?? '',
-            };
-          });
-        }
-      }
-      // Migrate any custom user-saved Spotify presets from earlier versions into slots 1..12
-      const legacyRaw =
-        localStorage.getItem(LEGACY_SPOTIFY_V2_KEY) ||
-        localStorage.getItem(LEGACY_SPOTIFY_KEY);
-      if (legacyRaw) {
-        const parsedLegacy = (JSON.parse(legacyRaw) as Track[]).filter(
-          (t) => !REMOVED_LEGACY_SPOTIFY_IDS.has(t.id) && Boolean(t.spotifyUri)
-        );
-        parsedLegacy.slice(0, MAX_SPOTIFY_SLOTS).forEach((t, idx) => {
-          const parsedUrl = parseSpotifyUrl(t.spotifyUri || '');
-          if (parsedUrl) {
-            defaults[idx] = {
-              slot: idx + 1,
-              label: t.title || `Spotify #${idx + 1}`,
-              spotifyUrl: parsedUrl.canonicalUrl,
-              spotifyKind: parsedUrl.kind,
-              spotifyId: parsedUrl.id,
-            };
-          }
-        });
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return defaults;
-  });
-  const [activeSpotifySlotNumber, setActiveSpotifySlotNumber] = useState<number | null>(
-    null
-  );
 
   const fullLibrary = localTracks;
 
@@ -251,7 +186,6 @@ export default function App() {
   // Refs for async callbacks & mic gate state
   const pendingResumeRef = useRef(false);
   const pendingTrackRef = useRef<Track | null>(null);
-  const activeSpotifySlotRef = useRef<number | null>(null);
   const currentTimeRef = useRef(0);
   const isMicActiveRef = useRef(false);
   const isTtsSpeakingRef = useRef(false);
@@ -302,10 +236,6 @@ export default function App() {
     isMicActiveRef.current = isMicActive;
   }, [isMicActive]);
 
-  useEffect(() => {
-    activeSpotifySlotRef.current = activeSpotifySlotNumber;
-  }, [activeSpotifySlotNumber]);
-
   // Hydrate persisted imported local tracks from IndexedDB on startup & sync missing files to Android Auto
   useEffect(() => {
     let active = true;
@@ -349,7 +279,7 @@ export default function App() {
     return () => cleanup();
   }, []);
 
-  // Persist playlists, active queue & spotify presets locally
+  // Persist playlists & active queue locally
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_PLAYLISTS_KEY, JSON.stringify(savedPlaylists));
@@ -357,14 +287,6 @@ export default function App() {
       // ignore
     }
   }, [savedPlaylists]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SPOTIFY_SLOTS_KEY, JSON.stringify(spotifySlots));
-    } catch {
-      // ignore
-    }
-  }, [spotifySlots]);
 
   useEffect(() => {
     try {
@@ -643,8 +565,6 @@ export default function App() {
   const playTrackImmediately = useCallback(
     (track: Track, startAtSec = 0, notice?: string) => {
       deactivateMic();
-      activeSpotifySlotRef.current = null;
-      setActiveSpotifySlotNumber(null);
       pendingTrackRef.current = track;
       pendingResumeRef.current = false;
       audioEngine.ensureContext();
@@ -664,19 +584,6 @@ export default function App() {
   const toggleMicOffAndResumeIfPending = useCallback(() => {
     deactivateMic();
 
-    if (activeSpotifySlotRef.current !== null) {
-      const slot = spotifySlots.find((s) => s.slot === activeSpotifySlotRef.current);
-      pendingResumeRef.current = false;
-      audioEngine.pause();
-      setIsPlaying(false);
-      setStatusNotice(
-        slot
-          ? `Mic off. Streaming Spotify Slot #${slot.slot.toString().padStart(2, '0')}: ${slot.label}.`
-          : 'Mic off.'
-      );
-      return;
-    }
-
     const targetTrack = pendingTrackRef.current ?? currentTrack;
     if (pendingResumeRef.current && targetTrack) {
       const startAt =
@@ -689,7 +596,7 @@ export default function App() {
     } else {
       setStatusNotice('Mic off.');
     }
-  }, [deactivateMic, spotifySlots, currentTrack]);
+  }, [deactivateMic, currentTrack]);
 
   const handleVoiceCommandAlternatives = useCallback(
     (alternatives: string[]) => {
@@ -699,8 +606,7 @@ export default function App() {
       const { action, matchedTranscript } = parseVoiceAlternatives(
         cleanedAlts,
         fullLibrary,
-        pendingConfirmation,
-        spotifySlots
+        pendingConfirmation
       );
 
       appendVoiceLog('user', matchedTranscript || cleanedAlts[0]);
@@ -722,56 +628,7 @@ export default function App() {
           toggleMicOffAndResumeIfPending();
           return;
 
-        case 'select_spotify_slot': {
-          if (isAndroidAutoConnected) {
-            activeSpotifySlotRef.current = null;
-            setActiveSpotifySlotNumber(null);
-            speakApollo(
-              'Spotify Streams are disabled in Android Auto. Play local tracks or saved playlists instead.'
-            );
-            return;
-          }
-
-          const targetSlot =
-            action.slotNumber !== null
-              ? spotifySlots.find((s) => s.slot === action.slotNumber) ?? null
-              : spotifySlots.find((s) => Boolean(s.spotifyUrl)) ?? null;
-
-          if (!targetSlot) {
-            if (action.query) {
-              speakApollo(
-                `No Spotify link matched "${action.query}". Say SPOTIFY 1 through 12.`
-              );
-            } else {
-              speakApollo(
-                'No Spotify stream links are programmed yet. Program up to 12 links in Spotify Stream Selector.'
-              );
-            }
-            return;
-          }
-
-          if (!targetSlot.spotifyUrl) {
-            speakApollo(
-              `Spotify slot ${targetSlot.slot} is empty. Program a Spotify URL in slot ${targetSlot.slot} first.`
-            );
-            return;
-          }
-
-          deactivateMic();
-          audioEngine.pause();
-          setIsPlaying(false);
-          activeSpotifySlotRef.current = targetSlot.slot;
-          setActiveSpotifySlotNumber(targetSlot.slot);
-          pendingResumeRef.current = false;
-          const slotMsg = `Streaming Spotify slot ${targetSlot.slot}: ${targetSlot.label}.`;
-          appendVoiceLog('apollo', slotMsg);
-          setStatusNotice(slotMsg);
-          return;
-        }
-
         case 'new_playlist_empty':
-          activeSpotifySlotRef.current = null;
-          setActiveSpotifySlotNumber(null);
           setQueueIds([]);
           setCurrentTrackIndex(0);
           setCurrentTimeSec(0);
@@ -937,17 +794,6 @@ export default function App() {
             playTrackImmediately(track, 0, `Playing ${track.title}.`);
             return;
           }
-          if (activeSpotifySlotRef.current !== null && !isAndroidAutoConnected) {
-            const slot = spotifySlots.find((s) => s.slot === activeSpotifySlotRef.current);
-            deactivateMic();
-            pendingResumeRef.current = false;
-            const slotMsg = slot
-              ? `Streaming Spotify slot ${slot.slot}: ${slot.label}.`
-              : 'Resuming Spotify stream.';
-            appendVoiceLog('apollo', slotMsg);
-            setStatusNotice(slotMsg);
-            return;
-          }
           if (currentTrack) {
             playTrackImmediately(
               currentTrack,
@@ -989,7 +835,7 @@ export default function App() {
         case 'unknown':
         default:
           speakApollo(
-            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN [Song 2] THEN ..., SAVE PLAYLIST, PLAY 1, SPOTIFY 1, or ERASE PLAYLIST.'
+            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN [Song 2] THEN ..., SAVE PLAYLIST, PLAY 1, or ERASE PLAYLIST.'
           );
       }
     },
@@ -997,10 +843,8 @@ export default function App() {
       appendVoiceLog,
       fullLibrary,
       pendingConfirmation,
-      spotifySlots,
       executeEraseConfirmed,
       speakApollo,
-      deactivateMic,
       playTrackImmediately,
       toggleMicOffAndResumeIfPending,
       activeQueue,
@@ -1008,7 +852,6 @@ export default function App() {
       activeSavedPlaylistNumber,
       currentTrack,
       currentTrackIndex,
-      isAndroidAutoConnected,
     ]
   );
 
@@ -1023,14 +866,12 @@ export default function App() {
   const voiceAltsHandlerRef = useRef(handleVoiceCommandAlternatives);
   const fullLibraryRef = useRef(fullLibrary);
   const pendingConfirmRef = useRef(pendingConfirmation);
-  const spotifySlotsRef = useRef(spotifySlots);
 
   useEffect(() => {
     voiceAltsHandlerRef.current = handleVoiceCommandAlternatives;
     fullLibraryRef.current = fullLibrary;
     pendingConfirmRef.current = pendingConfirmation;
-    spotifySlotsRef.current = spotifySlots;
-  }, [handleVoiceCommandAlternatives, fullLibrary, pendingConfirmation, spotifySlots]);
+  }, [handleVoiceCommandAlternatives, fullLibrary, pendingConfirmation]);
 
   const flushUtteranceBuffer = useCallback(() => {
     if (utteranceTimerRef.current !== null) {
@@ -1104,8 +945,7 @@ export default function App() {
                 const quick = parseVoiceCommand(
                   alts[0],
                   fullLibraryRef.current,
-                  pendingConfirmRef.current,
-                  spotifySlotsRef.current
+                  pendingConfirmRef.current
                 );
                 if (
                   quick.type === 'mic_off' ||
@@ -1206,8 +1046,6 @@ export default function App() {
   // Touch Transport Handlers (auto-turns off mic when user starts playback)
   const handlePlayPause = () => {
     if (!currentTrack) return;
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     if (isMicActive) {
       deactivateMic();
       pendingResumeRef.current = false;
@@ -1228,8 +1066,6 @@ export default function App() {
 
   const handleNextTrack = () => {
     if (activeQueue.length === 0) return;
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     const nextIdx = (currentTrackIndex + 1) % activeQueue.length;
     const nextTrack = activeQueue[nextIdx];
     setCurrentTrackIndex(nextIdx);
@@ -1246,8 +1082,6 @@ export default function App() {
 
   const handlePrevTrack = () => {
     if (activeQueue.length === 0) return;
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     if (currentTimeSec > 4) {
       audioEngine.seek(0);
       setCurrentTimeSec(0);
@@ -1291,8 +1125,6 @@ export default function App() {
     const trk = activeQueue[idx];
     if (!trk) return;
     deactivateMic();
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     setCurrentTrackIndex(idx);
     setCurrentTimeSec(0);
     pendingResumeRef.current = false;
@@ -1322,8 +1154,6 @@ export default function App() {
 
   const handlePlayLibraryTrack = (track: Track) => {
     deactivateMic();
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     setQueueIds([track.id]);
     setCurrentTrackIndex(0);
     setCurrentTimeSec(0);
@@ -1376,8 +1206,6 @@ export default function App() {
     const startTrack = resolved[startIdx];
 
     deactivateMic();
-    activeSpotifySlotRef.current = null;
-    setActiveSpotifySlotNumber(null);
     setQueueIds(resolved.map((t) => t.id));
     setCurrentTrackIndex(startIdx);
     setCurrentTimeSec(0);
@@ -1388,62 +1216,6 @@ export default function App() {
     setIsPlaying(true);
     setStatusNotice(`Playing Playlist ${playlistNumber}: ${startTrack.title}`);
     selectNavTab('player');
-  };
-
-  const handleSelectSpotifySlot = (slotNumber: number) => {
-    if (isAndroidAutoConnected) {
-      activeSpotifySlotRef.current = null;
-      setActiveSpotifySlotNumber(null);
-      setStatusNotice(
-        'Spotify Streams are disabled in Android Auto. Play local library tracks or saved playlists instead.'
-      );
-      return;
-    }
-    const slot = spotifySlots.find((s) => s.slot === slotNumber);
-    if (!slot || !slot.spotifyUrl) return;
-    deactivateMic();
-    audioEngine.pause();
-    setIsPlaying(false);
-    pendingResumeRef.current = false;
-    activeSpotifySlotRef.current = slotNumber;
-    setActiveSpotifySlotNumber(slotNumber);
-    setStatusNotice(
-      `Streaming Spotify Slot #${slotNumber.toString().padStart(2, '0')}: ${slot.label}`
-    );
-  };
-
-  const handleSaveSpotifySlot = (
-    slotNumber: number,
-    label: string,
-    spotifyUrl: string,
-    spotifyKind: SpotifyEmbedKind,
-    spotifyId: string
-  ) => {
-    setSpotifySlots((prev) =>
-      prev.map((s) =>
-        s.slot === slotNumber
-          ? { slot: slotNumber, label, spotifyUrl, spotifyKind, spotifyId }
-          : s
-      )
-    );
-    setStatusNotice(
-      `Saved Spotify Slot #${slotNumber.toString().padStart(2, '0')}: ${label}`
-    );
-  };
-
-  const handleClearSpotifySlot = (slotNumber: number) => {
-    setSpotifySlots((prev) =>
-      prev.map((s) =>
-        s.slot === slotNumber
-          ? { slot: slotNumber, label: '', spotifyUrl: '', spotifyKind: '', spotifyId: '' }
-          : s
-      )
-    );
-    if (activeSpotifySlotNumber === slotNumber) {
-      activeSpotifySlotRef.current = null;
-      setActiveSpotifySlotNumber(null);
-    }
-    setStatusNotice(`Cleared Spotify Slot #${slotNumber.toString().padStart(2, '0')}.`);
   };
 
   const handleRequestErasePlaylist = (playlistNumber: number | null) => {
@@ -1652,6 +1424,11 @@ export default function App() {
       {/* Main Content Container */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-6 space-y-6">
         {/* Global Status Notice (only rendered when meaningful feedback exists) */}
+        {isAndroidAutoConnected && (
+          <div className="rounded-xl bg-[#14161A] border border-amber-500/30 px-4 py-2.5 text-xs text-amber-300">
+            Android Auto connected · Local library tracks and saved playlists are available on your car display.
+          </div>
+        )}
         {statusNotice && (
           <div className="rounded-xl bg-[#14161A] border border-white/10 px-4 py-2.5 flex items-center justify-between gap-4 text-xs text-zinc-200">
             <span>{statusNotice}</span>
@@ -1801,7 +1578,7 @@ export default function App() {
                         No track loaded in the active playlist.
                       </p>
                       <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                        Use Import Audio in the top bar to add local files (.mp3, .flac, .wav, .aiff, .alac, .aac, .ogg), or select a programmable Spotify stream slot below.
+                        Use Import Audio in the top bar to add local files (.mp3, .flac, .wav, .aiff, .alac, .aac, .ogg) to build your library and playlists.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-3">
@@ -1971,19 +1748,6 @@ export default function App() {
                   </button>
                 </div>
               </section>
-
-              {/* 12-Slot Programmable Spotify Stream Selector */}
-              <div className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
-                <SpotifyPresetPlayer
-                  slots={spotifySlots}
-                  activeSlotNumber={activeSpotifySlotNumber}
-                  isMicActive={isMicActive}
-                  isAndroidAutoConnected={isAndroidAutoConnected}
-                  onSelectSlot={handleSelectSpotifySlot}
-                  onSaveSlot={handleSaveSpotifySlot}
-                  onClearSlot={handleClearSpotifySlot}
-                />
-              </div>
             </div>
           </div>
         )}
@@ -2008,36 +1772,23 @@ export default function App() {
           </div>
         )}
 
-        {/* SAVED PLAYLISTS & SPOTIFY VIEW */}
+        {/* SAVED PLAYLISTS VIEW */}
         {activeTab === 'playlists' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-7 rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
-              <LibraryAndPlaylists
-                library={fullLibrary}
-                currentTrackId={currentTrack?.id ?? null}
-                queueIds={queueIds}
-                activeQueueTracks={activeQueue}
-                savedPlaylists={savedPlaylists}
-                activeSavedPlaylistNumber={activeSavedPlaylistNumber}
-                onPlayTrack={handlePlayLibraryTrack}
-                onAddToScratchQueue={handleAddToScratchQueue}
-                onSaveActivePlaylist={handleSaveCurrentQueue}
-                onPlaySavedPlaylist={handlePlaySavedPlaylist}
-                onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
-                onDeleteTrack={handleDeleteTrack}
-              />
-            </div>
-            <div className="lg:col-span-5 rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
-              <SpotifyPresetPlayer
-                slots={spotifySlots}
-                activeSlotNumber={activeSpotifySlotNumber}
-                isMicActive={isMicActive}
-                isAndroidAutoConnected={isAndroidAutoConnected}
-                onSelectSlot={handleSelectSpotifySlot}
-                onSaveSlot={handleSaveSpotifySlot}
-                onClearSlot={handleClearSpotifySlot}
-              />
-            </div>
+          <div className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
+            <LibraryAndPlaylists
+              library={fullLibrary}
+              currentTrackId={currentTrack?.id ?? null}
+              queueIds={queueIds}
+              activeQueueTracks={activeQueue}
+              savedPlaylists={savedPlaylists}
+              activeSavedPlaylistNumber={activeSavedPlaylistNumber}
+              onPlayTrack={handlePlayLibraryTrack}
+              onAddToScratchQueue={handleAddToScratchQueue}
+              onSaveActivePlaylist={handleSaveCurrentQueue}
+              onPlaySavedPlaylist={handlePlaySavedPlaylist}
+              onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
+              onDeleteTrack={handleDeleteTrack}
+            />
           </div>
         )}
 

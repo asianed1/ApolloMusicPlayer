@@ -3,8 +3,6 @@ import { OutputRoute, Track } from '../types/audio';
 // No pseudo or placeholder local audio files are bundled; users import real audio files from their device.
 export const BUILTIN_TRACKS: Track[] = [];
 
-export const DEFAULT_SPOTIFY_PRESETS: Track[] = [];
-
 export const DEFAULT_OUTPUT_ROUTES: OutputRoute[] = [
   {
     id: 'headphone_jack',

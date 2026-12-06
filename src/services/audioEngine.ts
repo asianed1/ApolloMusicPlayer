@@ -267,11 +267,6 @@ class ApolloAudioEngine {
       this.currentTimeSec = startAtSec;
     }
 
-    if (targetTrack.sourceType === 'spotify-preset') {
-      this.isPlaying = true;
-      return;
-    }
-
     const ctx = this.ensureContext();
     this.stopSourcesOnly();
     this.isPlaying = true;

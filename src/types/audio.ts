@@ -5,8 +5,7 @@ export type AudioFormat =
   | 'AIFF'
   | 'MP3'
   | 'AAC'
-  | 'OGG'
-  | 'SPOTIFY';
+  | 'OGG';
 
 export type SynthPresetId =
   | 'mozart_sonata'
@@ -33,12 +32,11 @@ export interface Track {
   bitrateKbps?: number;
   durationSec: number;
   coverUrl?: string;
-  sourceType: 'builtin-synth' | 'local-file' | 'spotify-preset';
+  sourceType: 'builtin-synth' | 'local-file';
   objectUrl?: string;
   audioBuffer?: AudioBuffer;
   fileName?: string;
   synthPreset?: SynthPresetId;
-  spotifyUri?: string;
 }
 
 export interface SavedPlaylist {
@@ -46,24 +44,6 @@ export interface SavedPlaylist {
   name: string;
   trackIds: string[];
   createdAt: number;
-}
-
-export const MAX_SPOTIFY_SLOTS = 12;
-
-export type SpotifyEmbedKind =
-  | 'track'
-  | 'playlist'
-  | 'album'
-  | 'artist'
-  | 'show'
-  | 'episode';
-
-export interface SpotifyStreamSlot {
-  slot: number; // 1..12
-  label: string;
-  spotifyUrl: string;
-  spotifyKind: SpotifyEmbedKind | '';
-  spotifyId: string;
 }
 
 export type OutputDeviceType =

@@ -2,13 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  createDefaultSpotifySlots,
-  parseSpotifyUrl,
-} from '../src/components/SpotifyPresetPlayer';
-import {
   BUILTIN_TRACKS,
   DEFAULT_OUTPUT_ROUTES,
-  DEFAULT_SPOTIFY_PRESETS,
 } from '../src/data/library';
 import {
   detectFormatFromExtension,
@@ -26,7 +21,6 @@ import {
   parseVoiceCommand,
 } from '../src/services/voiceEngine';
 import {
-  MAX_SPOTIFY_SLOTS,
   PendingConfirmation,
   SavedPlaylist,
   Track,
@@ -91,7 +85,7 @@ const TEST_LOCAL_TRACKS: Track[] = [
   },
 ];
 
-const fullLibrary = [...TEST_LOCAL_TRACKS, ...DEFAULT_SPOTIFY_PRESETS];
+const fullLibrary = [...TEST_LOCAL_TRACKS];
 
 function testVoiceCommands() {
   // 1. NEW PLAYLIST ... THEN ...
@@ -231,10 +225,6 @@ function testVoiceCommands() {
     cleanStutteredTranscript('um save save play list'),
     'save playlist'
   );
-  assert.equal(
-    cleanStutteredTranscript('uh s-spot-spotify 3'),
-    'spotify 3'
-  );
 
   const stutterPlaylist = parseVoiceCommand(
     'uh n-n-new play list Cruel Summa den Hotell Calfornia zen Blue n Grin',
@@ -272,37 +262,6 @@ function testVoiceCommands() {
   );
   assert.equal(altPick.action.type, 'new_playlist');
   assert.equal(altPick.action.tracks.length, 2);
-
-  // 11. 12-slot Spotify Stream Selector (vocal & touch, numeric and label matching)
-  const slots = createDefaultSpotifySlots();
-  assert.equal(slots.length, MAX_SPOTIFY_SLOTS);
-  assert.equal(slots[0].slot, 1);
-  assert.equal(slots[11].slot, 12);
-
-  const parsedSpUrl = parseSpotifyUrl(
-    'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc'
-  );
-  assert.ok(parsedSpUrl);
-  assert.equal(parsedSpUrl.kind, 'playlist');
-  assert.equal(parsedSpUrl.id, '37i9dQZF1DXcBWIGoYBM5M');
-
-  slots[2] = {
-    slot: 3,
-    label: 'Morning Jazz',
-    spotifyUrl: parsedSpUrl.canonicalUrl,
-    spotifyKind: parsedSpUrl.kind,
-    spotifyId: parsedSpUrl.id,
-  };
-
-  assert.deepEqual(
-    parseVoiceCommand('spotty fly 3', fullLibrary, null, slots),
-    { type: 'select_spotify_slot', slotNumber: 3 }
-  );
-  const labelSp = parseVoiceCommand('spot if i morning jazz', fullLibrary, null, slots);
-  assert.equal(labelSp.type, 'select_spotify_slot');
-  if (labelSp.type === 'select_spotify_slot') {
-    assert.equal(labelSp.slotNumber, 3);
-  }
 }
 
 function testCodecHeadersAndExtensions() {
@@ -380,11 +339,6 @@ function testAssetsAndPackagingConfig() {
     0,
     'BUILTIN_TRACKS must remain empty so no pseudo placeholder audio files are bundled'
   );
-  assert.equal(
-    DEFAULT_SPOTIFY_PRESETS.length,
-    0,
-    'DEFAULT_SPOTIFY_PRESETS must remain empty so removed demo tracks do not appear'
-  );
   const root = process.cwd();
   for (const track of fullLibrary) {
     if (track.coverUrl) {
@@ -448,22 +402,16 @@ function testAssetsAndPackagingConfig() {
     'androidx.media dependency must be configured for MediaBrowserServiceCompat'
   );
   assert.ok(
-    configureScript.includes('Spotify Streams Disabled in Android Auto'),
-    'Android Auto browse tree must explicitly state Spotify Streams are disabled'
-  );
-  assert.ok(
-    configureScript.includes('playlist\\\\\\\\s+(?:number\\\\\\\\s+)?(\\\\\\\\d+)') ||
-      configureScript.includes('Pattern.compile("playlist\\\\\\\\s+'),
+    configureScript.includes('Pattern.compile("playlist\\\\\\\\s+'),
     'Java regex inside JS template literal must emit double-escaped backslashes'
   );
-
-  const spotifyComponent = fs.readFileSync(
-    path.join(root, 'src/components/SpotifyPresetPlayer.tsx'),
-    'utf8'
+  assert.ok(
+    !/spotify/i.test(configureScript),
+    'configure-android.mjs must not contain any Spotify references'
   );
   assert.ok(
-    spotifyComponent.includes('Spotify Streams are disabled in Android Auto'),
-    'Spotify UI must explicitly state Spotify Streams are disabled in Android Auto'
+    !fs.existsSync(path.join(root, 'src/components/SpotifyPresetPlayer.tsx')),
+    'SpotifyPresetPlayer.tsx must be removed'
   );
 }
 

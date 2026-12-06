@@ -1,7 +1,6 @@
 import {
   PendingConfirmation,
   SavedPlaylist,
-  SpotifyStreamSlot,
   Track,
 } from '../types/audio';
 
@@ -91,7 +90,7 @@ function normalizeQuery(text: string): string {
 export function cleanStutteredTranscript(raw: string): string {
   let text = raw
     .toLowerCase()
-    // Collapse hyphenated partial-word stutters: "n-n-new" -> "new", "s-spot-spotify" -> "spotify"
+    // Collapse hyphenated partial-word stutters: "n-n-new" -> "new", "p-p-play" -> "play"
     .replace(/\b[a-z]+(?:-[a-z]+)+\b/gi, (token) => {
       const parts = token.split('-').filter(Boolean);
       const tail = parts[parts.length - 1];
@@ -107,13 +106,12 @@ export function cleanStutteredTranscript(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Merge spaced single-letter stutters before matching word: "s spotify" -> "spotify", "p play" -> "play"
+  // Merge spaced single-letter stutters before matching word: "p play" -> "play"
   text = text.replace(/\b([a-z])\s+\1([a-z]{2,})\b/gi, '$1$2');
 
-  // Merge common split words & stuttered Spotify / Erase misrecognitions
+  // Merge common split words & stuttered Erase misrecognitions
   text = text
     .replace(/\bplay\s+list\b/gi, 'playlist')
-    .replace(/\bspot(?:ty|ify)?\s+(?:a|if|of)?\s*(?:i|eye|fly|fy)\b/gi, 'spotify')
     .replace(/\ba\s+race(?=\s+playlist)\b/gi, 'erase')
     .replace(/\bmike\b/gi, 'mic');
 
@@ -326,10 +324,6 @@ export function matchTrackByQuery(
       score -= 30;
     }
 
-    if (track.sourceType === 'spotify-preset' && !q.includes('spotify')) {
-      score -= 10;
-    }
-
     // Accept nearest-sounding match cleanly when meaningful similarity exists
     if (score > bestScore && score >= 26) {
       bestScore = score;
@@ -338,38 +332,6 @@ export function matchTrackByQuery(
   }
 
   return bestTrack;
-}
-
-export function matchSpotifySlotByQuery(
-  query: string,
-  slots: SpotifyStreamSlot[]
-): SpotifyStreamSlot | null {
-  const configured = slots.filter((s) => Boolean(s.spotifyUrl));
-  if (configured.length === 0) return null;
-
-  const q = cleanStutteredTranscript(query)
-    .replace(/^(?:the|a|an|slot|channel|stream|station|number|no)\s+/i, '')
-    .trim();
-  if (!q) return null;
-
-  const num = parseSpokenNumber(q);
-  if (num !== null && num >= 1 && num <= slots.length) {
-    return slots.find((s) => s.slot === num) ?? null;
-  }
-
-  let bestSlot: SpotifyStreamSlot | null = null;
-  let bestScore = 0;
-  for (const s of configured) {
-    const label = normalizeQuery(s.label);
-    if (!label) continue;
-    let score = fuzzyPhraseSimilarity(q, label);
-    if (label.includes(q) || q.includes(label)) score = Math.max(score, 0.92);
-    if (score > bestScore && score >= 0.42) {
-      bestScore = score;
-      bestSlot = s;
-    }
-  }
-  return bestSlot;
 }
 
 export type ParsedVoiceAction =
@@ -387,7 +349,6 @@ export type ParsedVoiceAction =
   | { type: 'play_playlist_number'; number: number }
   | { type: 'play_starting_song_playlist'; songQuery: string }
   | { type: 'erase_playlist'; number: number | null }
-  | { type: 'select_spotify_slot'; slotNumber: number | null; query?: string }
   | { type: 'transport_play'; query?: string }
   | { type: 'transport_pause' }
   | { type: 'transport_next' }
@@ -518,28 +479,10 @@ function extractNewPlaylistBody(stripped: string): string | null {
   return null;
 }
 
-function extractSpotifyQuery(stripped: string): { isSpotify: boolean; rest: string } {
-  const cleaned = stripped.replace(/^(?:play|open|start|select|switch to|stream)\s+/i, '').trim();
-  const words = cleaned.split(' ').filter(Boolean);
-  if (words.length === 0) return { isSpotify: false, rest: '' };
-
-  if (words[0] === 'spotify' || fuzzyWordScore(words[0], 'spotify') >= 0.72) {
-    return { isSpotify: true, rest: words.slice(1).join(' ').trim() };
-  }
-  if (words.length >= 2) {
-    const pair = `${words[0]} ${words[1]}`;
-    if (fuzzyCommandSimilarity(pair, 'spotify') >= 0.74) {
-      return { isSpotify: true, rest: words.slice(2).join(' ').trim() };
-    }
-  }
-  return { isSpotify: false, rest: '' };
-}
-
 export function parseVoiceCommand(
   rawTranscript: string,
   library: Track[],
-  pendingConfirmation: PendingConfirmation | null,
-  spotifySlots: SpotifyStreamSlot[] = []
+  pendingConfirmation: PendingConfirmation | null
 ): ParsedVoiceAction {
   const preCleaned = cleanStutteredTranscript(rawTranscript);
   const norm = normalizeQuery(preCleaned);
@@ -617,31 +560,7 @@ export function parseVoiceCommand(
     return { type: 'erase_playlist', number: null };
   }
 
-  // 5. SPOTIFY STREAM SELECTOR (exact or mispronounced "SPOTIFY", "SPOTIFY 3", "SPOTIFY [label]")
-  const spotifyCmd = extractSpotifyQuery(stripped);
-  if (spotifyCmd.isSpotify) {
-    const tail = spotifyCmd.rest
-      .replace(/^(?:stream|slot|channel|station|preset|link|number|no)\s+/i, '')
-      .trim();
-    if (!tail) {
-      return { type: 'select_spotify_slot', slotNumber: null };
-    }
-    const slotNum = parseSpokenNumber(tail);
-    if (slotNum !== null && slotNum >= 1 && slotNum <= 12) {
-      return { type: 'select_spotify_slot', slotNumber: slotNum };
-    }
-    const matchedSlot = matchSpotifySlotByQuery(tail, spotifySlots);
-    if (matchedSlot) {
-      return {
-        type: 'select_spotify_slot',
-        slotNumber: matchedSlot.slot,
-        query: tail,
-      };
-    }
-    return { type: 'select_spotify_slot', slotNumber: null, query: tail };
-  }
-
-  // 6. NEW PLAYLIST ... THEN ... (unlimited songs)
+  // 5. NEW PLAYLIST ... THEN ... (unlimited songs)
   const newPlaylistBody = extractNewPlaylistBody(stripped);
   if (newPlaylistBody !== null) {
     if (!newPlaylistBody) {
@@ -765,8 +684,7 @@ export function parseVoiceCommand(
 export function parseVoiceAlternatives(
   alternatives: string[],
   library: Track[],
-  pendingConfirmation: PendingConfirmation | null,
-  spotifySlots: SpotifyStreamSlot[] = []
+  pendingConfirmation: PendingConfirmation | null
 ): { action: ParsedVoiceAction; matchedTranscript: string } {
   const validAlts = alternatives.map((a) => a.trim()).filter(Boolean);
   if (validAlts.length === 0) {
@@ -778,7 +696,7 @@ export function parseVoiceAlternatives(
   let bestPriority = -1;
 
   for (const alt of validAlts) {
-    const parsed = parseVoiceCommand(alt, library, pendingConfirmation, spotifySlots);
+    const parsed = parseVoiceCommand(alt, library, pendingConfirmation);
     let priority = 0;
 
     if (parsed.type === 'unknown' || parsed.type === 'confirm_unclear') {
@@ -788,8 +706,6 @@ export function parseVoiceAlternatives(
     } else if (parsed.type === 'transport_play' && parsed.query) {
       const matched = matchTrackByQuery(parsed.query, library);
       priority = matched ? 9 : 2;
-    } else if (parsed.type === 'select_spotify_slot') {
-      priority = parsed.slotNumber !== null ? 9 : 4;
     } else {
       priority = 8;
     }

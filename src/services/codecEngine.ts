@@ -136,8 +136,6 @@ export function getCodecDescriptor(format: AudioFormat): {
       return { codec: 'AAC-LC (MPEG-4)', defaultSampleRate: 48000, defaultBitDepth: 16 };
     case 'OGG':
       return { codec: 'Ogg Vorbis', defaultSampleRate: 48000, defaultBitDepth: 16 };
-    case 'SPOTIFY':
-      return { codec: 'Spotify Ogg Vorbis', defaultSampleRate: 44100, defaultBitDepth: 16 };
     case 'MP3':
     default:
       return { codec: 'MPEG-1 Audio Layer III', defaultSampleRate: 44100, defaultBitDepth: 16 };
