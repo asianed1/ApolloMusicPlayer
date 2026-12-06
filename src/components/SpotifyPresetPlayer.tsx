@@ -10,6 +10,7 @@ interface SpotifyPresetPlayerProps {
   slots: SpotifyStreamSlot[];
   activeSlotNumber: number | null;
   isMicActive: boolean;
+  isAndroidAutoConnected?: boolean;
   onSelectSlot: (slotNumber: number) => void;
   onSaveSlot: (
     slotNumber: number,
@@ -66,6 +67,7 @@ export function SpotifyPresetPlayer({
   slots,
   activeSlotNumber,
   isMicActive,
+  isAndroidAutoConnected = false,
   onSelectSlot,
   onSaveSlot,
   onClearSlot,
@@ -152,6 +154,9 @@ export function SpotifyPresetPlayer({
           <p className="text-xs text-zinc-400 mt-0.5">
             Program up to 12 direct Spotify URLs (not queue-adjustable; Spotify account required). Tap an empty slot or edit icon to program, or say “SPOTIFY [1–12]”.
           </p>
+          <p className="text-xs text-amber-400/90 mt-1">
+            Note: Spotify Streams are disabled in Android Auto. Local audio tracks and saved playlists work natively on Android Auto.
+          </p>
         </div>
         <span className="font-mono text-xs tabular-nums text-zinc-400 shrink-0">
           {configuredCount} / {MAX_SPOTIFY_SLOTS}
@@ -170,10 +175,18 @@ export function SpotifyPresetPlayer({
               <span className="truncate">{activeSlot.label}</span>
             </span>
             <span className="font-mono text-[11px] tabular-nums shrink-0">
-              {isMicActive ? 'Paused (Listening)' : 'Spotify Stream'}
+              {isAndroidAutoConnected
+                ? 'Disabled (Android Auto)'
+                : isMicActive
+                  ? 'Paused (Listening)'
+                  : 'Spotify Stream'}
             </span>
           </div>
-          {isMicActive ? (
+          {isAndroidAutoConnected ? (
+            <div className="h-[152px] rounded-lg bg-[#0B0C0E] border border-white/5 flex items-center justify-center px-4 text-center text-xs text-amber-300">
+              Spotify Streams are disabled in Android Auto. Select local tracks or saved playlists from the Android Auto display.
+            </div>
+          ) : isMicActive ? (
             <div className="h-[152px] rounded-lg bg-[#0B0C0E] border border-white/5 flex items-center justify-center px-4 text-center text-xs text-zinc-400">
               Spotify stream paused while listening. Issue any play or Spotify command to resume streaming immediately.
             </div>

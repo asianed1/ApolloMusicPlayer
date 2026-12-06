@@ -29,10 +29,18 @@ import {
 import { VoiceConsole } from './components/VoiceConsole';
 import { BUILTIN_TRACKS, DEFAULT_OUTPUT_ROUTES } from './data/library';
 import { audioEngine, EqBands } from './services/audioEngine';
+import {
+  deleteNativeTrackFromAndroidAuto,
+  getNativeSyncedTrackIds,
+  isNativeAndroid,
+  subscribeAndroidAutoStatus,
+  syncCatalogToAndroidAuto,
+  syncTrackBlobToAndroidAuto,
+} from './services/androidAutoBridge';
 import { inspectAndImportAudioFile } from './services/codecEngine';
 import {
   deleteLocalTrackFromDb,
-  loadLocalTracksFromDb,
+  loadLocalTrackEntriesFromDb,
   saveLocalTrackToDb,
 } from './services/localLibraryStore';
 import {
@@ -226,6 +234,7 @@ export default function App() {
     },
   ]);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [isAndroidAutoConnected, setIsAndroidAutoConnected] = useState(false);
 
   // Hardware Output Routing & Power Governance
   const [routes, setRoutes] = useState<OutputRoute[]>(DEFAULT_OUTPUT_ROUTES);
@@ -297,20 +306,47 @@ export default function App() {
     activeSpotifySlotRef.current = activeSpotifySlotNumber;
   }, [activeSpotifySlotNumber]);
 
-  // Hydrate persisted imported local tracks from IndexedDB on startup
+  // Hydrate persisted imported local tracks from IndexedDB on startup & sync missing files to Android Auto
   useEffect(() => {
     let active = true;
-    void loadLocalTracksFromDb().then((stored) => {
-      if (!active || stored.length === 0) return;
+    void loadLocalTrackEntriesFromDb().then(async (entries) => {
+      if (!active || entries.length === 0) return;
+      const storedTracks = entries.map((e) => e.track);
       setLocalTracks((prev) => {
         const existingIds = new Set(prev.map((t) => t.id));
-        const fresh = stored.filter((t) => !existingIds.has(t.id));
+        const fresh = storedTracks.filter((t) => !existingIds.has(t.id));
         return fresh.length > 0 ? [...prev, ...fresh] : prev;
       });
+      if (isNativeAndroid()) {
+        const syncedIds = await getNativeSyncedTrackIds();
+        for (const entry of entries) {
+          if (!active) break;
+          if (!syncedIds.has(entry.track.id)) {
+            await syncTrackBlobToAndroidAuto(entry.track, entry.fileBlob);
+          }
+        }
+      }
     });
     return () => {
       active = false;
     };
+  }, []);
+
+  // Keep native Android Auto MediaBrowser catalog (tracks, playlists, queue) synced
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    void syncCatalogToAndroidAuto(localTracks, savedPlaylists, queueIds);
+  }, [localTracks, savedPlaylists, queueIds]);
+
+  // Monitor native Android Auto connection status
+  useEffect(() => {
+    let cleanup = () => {};
+    void subscribeAndroidAutoStatus((connected) => {
+      setIsAndroidAutoConnected(connected);
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => cleanup();
   }, []);
 
   // Persist playlists, active queue & spotify presets locally
@@ -687,6 +723,15 @@ export default function App() {
           return;
 
         case 'select_spotify_slot': {
+          if (isAndroidAutoConnected) {
+            activeSpotifySlotRef.current = null;
+            setActiveSpotifySlotNumber(null);
+            speakApollo(
+              'Spotify Streams are disabled in Android Auto. Play local tracks or saved playlists instead.'
+            );
+            return;
+          }
+
           const targetSlot =
             action.slotNumber !== null
               ? spotifySlots.find((s) => s.slot === action.slotNumber) ?? null
@@ -892,7 +937,7 @@ export default function App() {
             playTrackImmediately(track, 0, `Playing ${track.title}.`);
             return;
           }
-          if (activeSpotifySlotRef.current !== null) {
+          if (activeSpotifySlotRef.current !== null && !isAndroidAutoConnected) {
             const slot = spotifySlots.find((s) => s.slot === activeSpotifySlotRef.current);
             deactivateMic();
             pendingResumeRef.current = false;
@@ -963,6 +1008,7 @@ export default function App() {
       activeSavedPlaylistNumber,
       currentTrack,
       currentTrackIndex,
+      isAndroidAutoConnected,
     ]
   );
 
@@ -1345,6 +1391,14 @@ export default function App() {
   };
 
   const handleSelectSpotifySlot = (slotNumber: number) => {
+    if (isAndroidAutoConnected) {
+      activeSpotifySlotRef.current = null;
+      setActiveSpotifySlotNumber(null);
+      setStatusNotice(
+        'Spotify Streams are disabled in Android Auto. Play local library tracks or saved playlists instead.'
+      );
+      return;
+    }
     const slot = spotifySlots.find((s) => s.slot === slotNumber);
     if (!slot || !slot.spotifyUrl) return;
     deactivateMic();
@@ -1411,6 +1465,7 @@ export default function App() {
       const file = files[i];
       const trk = await inspectAndImportAudioFile(file, ctx);
       await saveLocalTrackToDb(trk, file);
+      void syncTrackBlobToAndroidAuto(trk, file);
       imported.push(trk);
     }
     setLocalTracks((prev) => [...imported, ...prev]);
@@ -1437,6 +1492,7 @@ export default function App() {
 
       setLocalTracks((prev) => prev.filter((t) => t.id !== track.id));
       void deleteLocalTrackFromDb(track.id);
+      void deleteNativeTrackFromAndroidAuto(track.id);
 
       const nextQueueIds = queueIds.filter((id) => id !== track.id);
       setQueueIds(nextQueueIds);
@@ -1922,6 +1978,7 @@ export default function App() {
                   slots={spotifySlots}
                   activeSlotNumber={activeSpotifySlotNumber}
                   isMicActive={isMicActive}
+                  isAndroidAutoConnected={isAndroidAutoConnected}
                   onSelectSlot={handleSelectSpotifySlot}
                   onSaveSlot={handleSaveSpotifySlot}
                   onClearSlot={handleClearSpotifySlot}
@@ -1975,6 +2032,7 @@ export default function App() {
                 slots={spotifySlots}
                 activeSlotNumber={activeSpotifySlotNumber}
                 isMicActive={isMicActive}
+                isAndroidAutoConnected={isAndroidAutoConnected}
                 onSelectSlot={handleSelectSpotifySlot}
                 onSaveSlot={handleSaveSpotifySlot}
                 onClearSlot={handleClearSpotifySlot}

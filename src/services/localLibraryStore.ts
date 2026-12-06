@@ -90,7 +90,9 @@ export async function saveLocalTrackToDb(track: Track, fileBlob: Blob): Promise<
   });
 }
 
-export async function loadLocalTracksFromDb(): Promise<Track[]> {
+export async function loadLocalTrackEntriesFromDb(): Promise<
+  Array<{ track: Track; fileBlob: Blob }>
+> {
   const db = await openLibraryDb();
   if (!db) return [];
 
@@ -103,24 +105,27 @@ export async function loadLocalTracksFromDb(): Promise<Track[]> {
       req.onsuccess = () => {
         const records = (req.result as StoredLocalTrackRecord[]) || [];
         records.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
-        const tracks: Track[] = records.map((rec) => ({
-          id: rec.id,
-          title: rec.title,
-          artist: rec.artist,
-          album: rec.album,
-          genre: rec.genre,
-          format: rec.format,
-          codec: rec.codec,
-          sampleRate: rec.sampleRate,
-          bitDepth: rec.bitDepth,
-          bitrateKbps: rec.bitrateKbps,
-          durationSec: rec.durationSec,
-          fileName: rec.fileName,
-          sourceType: 'local-file',
-          objectUrl: URL.createObjectURL(rec.fileBlob),
+        const entries = records.map((rec) => ({
+          track: {
+            id: rec.id,
+            title: rec.title,
+            artist: rec.artist,
+            album: rec.album,
+            genre: rec.genre,
+            format: rec.format,
+            codec: rec.codec,
+            sampleRate: rec.sampleRate,
+            bitDepth: rec.bitDepth,
+            bitrateKbps: rec.bitrateKbps,
+            durationSec: rec.durationSec,
+            fileName: rec.fileName,
+            sourceType: 'local-file' as const,
+            objectUrl: URL.createObjectURL(rec.fileBlob),
+          },
+          fileBlob: rec.fileBlob,
         }));
         db.close();
-        resolve(tracks);
+        resolve(entries);
       };
 
       req.onerror = () => {
@@ -132,6 +137,11 @@ export async function loadLocalTracksFromDb(): Promise<Track[]> {
       resolve([]);
     }
   });
+}
+
+export async function loadLocalTracksFromDb(): Promise<Track[]> {
+  const entries = await loadLocalTrackEntriesFromDb();
+  return entries.map((e) => e.track);
 }
 
 export async function deleteLocalTrackFromDb(id: string): Promise<void> {

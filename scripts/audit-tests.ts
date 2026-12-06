@@ -422,6 +422,44 @@ function testAssetsAndPackagingConfig() {
       );
     }
   }
+
+  const configureScript = fs.readFileSync(
+    path.join(root, 'scripts/configure-android.mjs'),
+    'utf8'
+  );
+  assert.ok(
+    configureScript.includes('com.google.android.gms.car.application'),
+    'Android Auto metadata must be injected into AndroidManifest.xml'
+  );
+  assert.ok(
+    configureScript.includes('automotive_app_desc'),
+    'automotive_app_desc.xml must be generated for Android Auto'
+  );
+  assert.ok(
+    configureScript.includes('ApolloAutoMediaService'),
+    'ApolloAutoMediaService must be generated for Android Auto playback & browsing'
+  );
+  assert.ok(
+    configureScript.includes('ApolloAutoPlugin'),
+    'ApolloAutoPlugin must be registered for Capacitor file/catalog sync'
+  );
+  assert.ok(
+    configureScript.includes('androidx.media:media:1.7.0'),
+    'androidx.media dependency must be configured for MediaBrowserServiceCompat'
+  );
+  assert.ok(
+    configureScript.includes('Spotify Streams Disabled in Android Auto'),
+    'Android Auto browse tree must explicitly state Spotify Streams are disabled'
+  );
+
+  const spotifyComponent = fs.readFileSync(
+    path.join(root, 'src/components/SpotifyPresetPlayer.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    spotifyComponent.includes('Spotify Streams are disabled in Android Auto'),
+    'Spotify UI must explicitly state Spotify Streams are disabled in Android Auto'
+  );
 }
 
 testVoiceCommands();
