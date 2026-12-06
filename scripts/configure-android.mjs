@@ -1259,7 +1259,7 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 return;
             }
 
-            Matcher plMatcher = Pattern.compile("playlist\\s+(?:number\\s+)?(\\d+)").matcher(normalized);
+            Matcher plMatcher = Pattern.compile("playlist\\\\s+(?:number\\\\s+)?(\\\\d+)").matcher(normalized);
             if (plMatcher.find()) {
                 int num = Integer.parseInt(plMatcher.group(1));
                 for (ApolloAutoStore.PlaylistItem pl : catalog.playlists) {

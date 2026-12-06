@@ -451,6 +451,11 @@ function testAssetsAndPackagingConfig() {
     configureScript.includes('Spotify Streams Disabled in Android Auto'),
     'Android Auto browse tree must explicitly state Spotify Streams are disabled'
   );
+  assert.ok(
+    configureScript.includes('playlist\\\\\\\\s+(?:number\\\\\\\\s+)?(\\\\\\\\d+)') ||
+      configureScript.includes('Pattern.compile("playlist\\\\\\\\s+'),
+    'Java regex inside JS template literal must emit double-escaped backslashes'
+  );
 
   const spotifyComponent = fs.readFileSync(
     path.join(root, 'src/components/SpotifyPresetPlayer.tsx'),
