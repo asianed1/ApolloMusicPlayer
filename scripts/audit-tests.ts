@@ -6,6 +6,10 @@ import {
   DEFAULT_OUTPUT_ROUTES,
 } from '../src/data/library';
 import {
+  parseId3Chapters,
+  parseMp4MoovChapters,
+} from '../src/services/chapterParser';
+import {
   detectFormatFromExtension,
   parseAudioHeaderMetadata,
 } from '../src/services/codecEngine';
@@ -13,6 +17,10 @@ import {
   reorderRoutePriority,
   resolveActiveOutputRoute,
 } from '../src/services/hardwareService';
+import {
+  parsePodcastRssXml,
+  validateSafeMediaUrl,
+} from '../src/services/mediaFeedService';
 import {
   cleanStutteredTranscript,
   findPlaylistStartingAtSong,
@@ -40,6 +48,7 @@ const TEST_LOCAL_TRACKS: Track[] = [
     bitrateKbps: 2840,
     durationSec: 184,
     sourceType: 'local-file',
+    mediaCategory: 'music',
   },
   {
     id: 'test-hotel-california',
@@ -54,6 +63,7 @@ const TEST_LOCAL_TRACKS: Track[] = [
     bitrateKbps: 2910,
     durationSec: 212,
     sourceType: 'local-file',
+    mediaCategory: 'music',
   },
   {
     id: 'test-taylor',
@@ -68,6 +78,7 @@ const TEST_LOCAL_TRACKS: Track[] = [
     bitrateKbps: 2304,
     durationSec: 178,
     sourceType: 'local-file',
+    mediaCategory: 'music',
   },
   {
     id: 'test-jazz',
@@ -82,10 +93,47 @@ const TEST_LOCAL_TRACKS: Track[] = [
     bitrateKbps: 5120,
     durationSec: 205,
     sourceType: 'local-file',
+    mediaCategory: 'music',
+  },
+  {
+    id: 'test-audiobook',
+    title: 'The Odyssey',
+    artist: 'Homer',
+    album: 'Audiobook Shelf',
+    genre: 'Audiobook',
+    format: 'M4B',
+    codec: 'M4B Chaptered Audiobook (AAC/MP4)',
+    sampleRate: 44100,
+    bitDepth: 16,
+    durationSec: 36000,
+    sourceType: 'local-file',
+    mediaCategory: 'audiobook',
+  },
+  {
+    id: 'test-radio',
+    title: 'Jazz24 Live',
+    artist: 'Live Internet Radio',
+    album: 'Jazz24 Live',
+    genre: 'Jazz',
+    format: 'MP3',
+    codec: 'Live Icecast/HTTP Stream',
+    sampleRate: 44100,
+    bitDepth: 16,
+    durationSec: 0,
+    sourceType: 'radio-stream',
+    mediaCategory: 'radio',
+    streamUrl: 'https://live.example.org/jazz24.mp3',
+    isLiveStream: true,
   },
 ];
 
 const fullLibrary = [...TEST_LOCAL_TRACKS];
+
+function writeAscii(view: DataView, offset: number, text: string) {
+  for (let i = 0; i < text.length; i++) {
+    view.setUint8(offset + i, text.charCodeAt(i));
+  }
+}
 
 function testVoiceCommands() {
   // 1. NEW PLAYLIST ... THEN ...
@@ -112,9 +160,9 @@ function testVoiceCommands() {
   assert.equal(p2.tracks[1].genre, 'Jazz');
   assert.equal(p2.tracks[2].genre, 'Classic Rock');
 
-  // 3. Unlimited songs (previously capped at 10)
+  // 3. Unlimited songs
   const twelve = Array.from({ length: 12 }, (_, i) =>
-    i % 2 === 0 ? 'Mozart' : 'Jazz'
+    i % 2 === 0 ? 'Mozart' : 'Taylor Swift'
   ).join(' THEN ');
   const pUnlimited = parseVoiceCommand(`NEW PLAYLIST ${twelve}`, fullLibrary, null);
   assert.equal(pUnlimited.type, 'new_playlist');
@@ -216,7 +264,45 @@ function testVoiceCommands() {
   assert.equal(parseVoiceCommand('PAUSE', fullLibrary, null).type, 'transport_pause');
   assert.equal(parseVoiceCommand('TURN MIC OFF', fullLibrary, null).type, 'mic_off');
 
-  // 10. Stutter, filler, and speech-impediment normalization + fuzzy library matching
+  // 10. Spoken audiobook, podcast, and radio commands
+  assert.deepEqual(parseVoiceCommand('SKIP FORWARD 30', fullLibrary, null), {
+    type: 'skip_seconds',
+    deltaSec: 30,
+  });
+  assert.deepEqual(parseVoiceCommand('REWIND 15', fullLibrary, null), {
+    type: 'skip_seconds',
+    deltaSec: -15,
+  });
+  assert.deepEqual(parseVoiceCommand('SPEED 1.5', fullLibrary, null), {
+    type: 'set_speed',
+    speed: 1.5,
+  });
+  assert.deepEqual(parseVoiceCommand('NORMAL SPEED', fullLibrary, null), {
+    type: 'set_speed',
+    speed: 1.0,
+  });
+  assert.deepEqual(parseVoiceCommand('SLEEP TIMER 30', fullLibrary, null), {
+    type: 'set_sleep_timer',
+    option: '30m',
+  });
+  assert.deepEqual(parseVoiceCommand('SLEEP OFF', fullLibrary, null), {
+    type: 'set_sleep_timer',
+    option: 'off',
+  });
+  assert.deepEqual(parseVoiceCommand('BOOKMARK', fullLibrary, null), {
+    type: 'add_bookmark',
+  });
+
+  const bookPlay = parseVoiceCommand('PLAY audiobook The Odyssey', fullLibrary, null);
+  assert.equal(bookPlay.type, 'transport_play');
+  if (bookPlay.type === 'transport_play' && bookPlay.query) {
+    assert.equal(matchTrackByQuery(bookPlay.query, fullLibrary)?.id, 'test-audiobook');
+  }
+
+  const radioMatch = matchTrackByQuery('radio Jazz24', fullLibrary);
+  assert.equal(radioMatch?.id, 'test-radio');
+
+  // 11. Stutter & speech-impediment normalization + fuzzy library matching
   assert.equal(
     cleanStutteredTranscript('uh n-n-new p-p-play list'),
     'new playlist'
@@ -254,7 +340,6 @@ function testVoiceCommands() {
   assert.ok(fuzzyDirect);
   assert.equal(fuzzyDirect.title, 'Cruel Summer');
 
-  // SpeechRecognition maxAlternatives fallback selection
   const altPick = parseVoiceAlternatives(
     ['zzz unrecognized noise', 'NEW PLAYLIST Blue in Green THEN Hotel California'],
     fullLibrary,
@@ -264,7 +349,8 @@ function testVoiceCommands() {
   assert.equal(altPick.action.tracks.length, 2);
 }
 
-function testCodecHeadersAndExtensions() {
+function testCodecHeadersExtensionsAndChapters() {
+  assert.equal(detectFormatFromExtension('book.m4b', ''), 'M4B');
   assert.equal(detectFormatFromExtension('track.flac', ''), 'FLAC');
   assert.equal(detectFormatFromExtension('track.alac', ''), 'ALAC');
   assert.equal(detectFormatFromExtension('track.m4a', ''), 'ALAC');
@@ -277,8 +363,8 @@ function testCodecHeadersAndExtensions() {
   // Construct synthetic RIFF/WAVE header (96kHz, 24-bit)
   const wavBuf = new ArrayBuffer(44);
   const wv = new DataView(wavBuf);
-  'RIFF'.split('').forEach((c, i) => wv.setUint8(i, c.charCodeAt(0)));
-  'WAVE'.split('').forEach((c, i) => wv.setUint8(8 + i, c.charCodeAt(0)));
+  writeAscii(wv, 0, 'RIFF');
+  writeAscii(wv, 8, 'WAVE');
   wv.setUint32(24, 96000, true);
   wv.setUint16(34, 24, true);
   const wavMeta = parseAudioHeaderMetadata(wavBuf, 'WAV');
@@ -289,8 +375,7 @@ function testCodecHeadersAndExtensions() {
   // Construct synthetic fLaC STREAMINFO header (192kHz, 24-bit)
   const flacBuf = new ArrayBuffer(42);
   const fv = new DataView(flacBuf);
-  'fLaC'.split('').forEach((c, i) => fv.setUint8(i, c.charCodeAt(0)));
-  // 192000 = 0x2EE00 -> bits [18..20]: 0x2E, 0xE0, 0x0_ (with 24-bit => bps-1 = 23 = 0b10111 -> top bit 1 in byte 20, lower 4 bits 0111 in byte 21)
+  writeAscii(fv, 0, 'fLaC');
   fv.setUint8(18, 0x2e);
   fv.setUint8(19, 0xe0);
   fv.setUint8(20, 0x01);
@@ -298,13 +383,122 @@ function testCodecHeadersAndExtensions() {
   const flacMeta = parseAudioHeaderMetadata(flacBuf, 'FLAC');
   assert.equal(flacMeta.sampleRate, 192000);
   assert.equal(flacMeta.bitDepth, 24);
+
+  // Construct synthetic MP4 moov box with mvhd (1200s) + udta/chpl (2 chapters)
+  const ch1Title = 'Prologue';
+  const ch2Title = 'Chapter One';
+  const chplPayloadSize = 4 + 1 + (8 + 1 + ch1Title.length) + (8 + 1 + ch2Title.length);
+  const chplSize = 8 + chplPayloadSize;
+  const udtaSize = 8 + chplSize;
+  const mvhdSize = 28;
+  const moovSize = 8 + mvhdSize + udtaSize;
+
+  const moovBuf = new ArrayBuffer(moovSize);
+  const mv = new DataView(moovBuf);
+  mv.setUint32(0, moovSize, false);
+  writeAscii(mv, 4, 'moov');
+
+  let p = 8;
+  mv.setUint32(p, mvhdSize, false);
+  writeAscii(mv, p + 4, 'mvhd');
+  mv.setUint32(p + 20, 1000, false); // timescale 1000
+  mv.setUint32(p + 24, 1200000, false); // duration 1200s
+  p += mvhdSize;
+
+  mv.setUint32(p, udtaSize, false);
+  writeAscii(mv, p + 4, 'udta');
+  p += 8;
+
+  mv.setUint32(p, chplSize, false);
+  writeAscii(mv, p + 4, 'chpl');
+  p += 8;
+  mv.setUint8(p, 0); // version 0
+  mv.setUint8(p + 4, 2); // 2 chapters
+  p += 5;
+
+  // Chapter 1 at 0s
+  mv.setUint32(p, 0, false);
+  mv.setUint32(p + 4, 0, false);
+  mv.setUint8(p + 8, ch1Title.length);
+  writeAscii(mv, p + 9, ch1Title);
+  p += 9 + ch1Title.length;
+
+  // Chapter 2 at 600s -> 600 * 10,000,000 = 6,000,000,000 (0x01_65A0BC00)
+  const ch2Ticks = 6000000000;
+  mv.setUint32(p, Math.floor(ch2Ticks / 4294967296), false);
+  mv.setUint32(p + 4, ch2Ticks >>> 0, false);
+  mv.setUint8(p + 8, ch2Title.length);
+  writeAscii(mv, p + 9, ch2Title);
+
+  const parsedMoov = parseMp4MoovChapters(moovBuf);
+  assert.equal(parsedMoov.durationSec, 1200);
+  assert.equal(parsedMoov.chapters.length, 2);
+  assert.equal(parsedMoov.chapters[0].title, 'Prologue');
+  assert.equal(parsedMoov.chapters[0].startSec, 0);
+  assert.equal(parsedMoov.chapters[1].title, 'Chapter One');
+  assert.equal(parsedMoov.chapters[1].startSec, 600);
+
+  // Construct synthetic ID3v2.3 tag with CHAP frame
+  const subTitle = 'Part I';
+  const subFrameSize = 1 + subTitle.length;
+  const chapPayloadSize = 4 + 16 + 10 + subFrameSize; // "ch1\0" + timestamps/offsets + TIT2 sub-frame
+  const tagSize = 10 + chapPayloadSize;
+  const id3Buf = new ArrayBuffer(10 + tagSize);
+  const iv = new DataView(id3Buf);
+  writeAscii(iv, 0, 'ID3');
+  iv.setUint8(3, 3); // v2.3
+  iv.setUint8(9, tagSize & 0x7f);
+  writeAscii(iv, 10, 'CHAP');
+  iv.setUint32(14, chapPayloadSize, false);
+  writeAscii(iv, 20, 'ch1');
+  iv.setUint8(23, 0);
+  iv.setUint32(24, 15000, false); // start 15s
+  iv.setUint32(28, 90000, false); // end 90s
+  writeAscii(iv, 40, 'TIT2');
+  iv.setUint32(44, subFrameSize, false);
+  iv.setUint8(50, 3); // UTF-8
+  writeAscii(iv, 51, subTitle);
+
+  const parsedId3 = parseId3Chapters(id3Buf);
+  assert.equal(parsedId3.chapters.length, 1);
+  assert.equal(parsedId3.chapters[0].title, 'Part I');
+  assert.equal(parsedId3.chapters[0].startSec, 15);
+  assert.equal(parsedId3.chapters[0].endSec, 90);
+}
+
+function testPodcastRssAndUrlSafety() {
+  assert.equal(validateSafeMediaUrl('https://cdn.example.com/ep1.mp3'), 'https://cdn.example.com/ep1.mp3');
+  assert.equal(validateSafeMediaUrl('javascript:alert(1)'), null);
+  assert.equal(validateSafeMediaUrl('data:text/html,<script>'), null);
+
+  const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
+  <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+    <channel>
+      <title>Science Hour</title>
+      <itunes:author>Dr. Ada</itunes:author>
+      <item>
+        <title>Episode 1: Acoustics</title>
+        <enclosure url="https://media.example.org/ep1.mp3" type="audio/mpeg" />
+        <itunes:duration>42:10</itunes:duration>
+      </item>
+      <item>
+        <title>Unsafe Episode</title>
+        <enclosure url="javascript:alert(1)" type="audio/mpeg" />
+      </item>
+    </channel>
+  </rss>`;
+
+  const parsedFeed = parsePodcastRssXml(rssXml, 'https://media.example.org/feed.xml');
+  assert.equal(parsedFeed.title, 'Science Hour');
+  assert.equal(parsedFeed.author, 'Dr. Ada');
+  assert.equal(parsedFeed.episodes.length, 1);
+  assert.equal(parsedFeed.episodes[0].title, 'Episode 1: Acoustics');
+  assert.equal(parsedFeed.episodes[0].durationSec, 42 * 60 + 10);
 }
 
 function testHardwarePriorityRouting() {
-  // Default: Headphone jack connected -> active
   assert.equal(resolveActiveOutputRoute(DEFAULT_OUTPUT_ROUTES).id, 'headphone_jack');
 
-  // Unplug headphone jack, connect USB-C and Bluetooth -> USB-C wins
   const usbRoutes = DEFAULT_OUTPUT_ROUTES.map((r) =>
     r.id === 'headphone_jack'
       ? { ...r, connected: false }
@@ -314,38 +508,29 @@ function testHardwarePriorityRouting() {
   );
   assert.equal(resolveActiveOutputRoute(usbRoutes).id, 'usb_c');
 
-  // Unplug USB-C -> Bluetooth wins
   const btRoutes = usbRoutes.map((r) =>
     r.id === 'usb_c' ? { ...r, connected: false } : r
   );
   assert.equal(resolveActiveOutputRoute(btRoutes).id, 'bluetooth');
 
-  // Unplug Bluetooth -> Device speaker wins
   const spkRoutes = btRoutes.map((r) =>
     r.id === 'bluetooth' ? { ...r, connected: false } : r
   );
   assert.equal(resolveActiveOutputRoute(spkRoutes).id, 'device_speaker');
 
-  // Reorder USB-C above headphone jack
   const reordered = reorderRoutePriority(DEFAULT_OUTPUT_ROUTES, 'usb_c', 'up').map((r) =>
     r.id === 'usb_c' ? { ...r, connected: true } : r
   );
   assert.equal(resolveActiveOutputRoute(reordered).id, 'usb_c');
 }
 
-function testAssetsAndPackagingConfig() {
+function testAssetsAndNoAndroidAutoConfig() {
   assert.equal(
     BUILTIN_TRACKS.length,
     0,
     'BUILTIN_TRACKS must remain empty so no pseudo placeholder audio files are bundled'
   );
   const root = process.cwd();
-  for (const track of fullLibrary) {
-    if (track.coverUrl) {
-      const abs = path.join(root, track.coverUrl.replace(/^\//, ''));
-      assert.ok(fs.existsSync(abs), `Missing album cover asset: ${abs}`);
-    }
-  }
 
   const capConfig = JSON.parse(
     fs.readFileSync(path.join(root, 'capacitor.config.json'), 'utf8')
@@ -382,28 +567,15 @@ function testAssetsAndPackagingConfig() {
     'utf8'
   );
   assert.ok(
-    configureScript.includes('com.google.android.gms.car.application'),
-    'Android Auto metadata must be injected into AndroidManifest.xml'
+    !configureScript.includes('com.google.android.gms.car.application') &&
+      !configureScript.includes('automotive_app_desc') &&
+      !configureScript.includes('ApolloAuto') &&
+      !configureScript.includes('MediaBrowserService'),
+    'configure-android.mjs must contain zero Android Auto services or car manifest metadata'
   );
   assert.ok(
-    configureScript.includes('automotive_app_desc'),
-    'automotive_app_desc.xml must be generated for Android Auto'
-  );
-  assert.ok(
-    configureScript.includes('ApolloAutoMediaService'),
-    'ApolloAutoMediaService must be generated for Android Auto playback & browsing'
-  );
-  assert.ok(
-    configureScript.includes('ApolloAutoPlugin'),
-    'ApolloAutoPlugin must be registered for Capacitor file/catalog sync'
-  );
-  assert.ok(
-    configureScript.includes('androidx.media:media:1.7.0'),
-    'androidx.media dependency must be configured for MediaBrowserServiceCompat'
-  );
-  assert.ok(
-    configureScript.includes('Pattern.compile("playlist\\\\\\\\s+'),
-    'Java regex inside JS template literal must emit double-escaped backslashes'
+    !fs.existsSync(path.join(root, 'src/services/androidAutoBridge.ts')),
+    'androidAutoBridge.ts must be removed'
   );
   assert.ok(
     !/spotify/i.test(configureScript),
@@ -416,8 +588,9 @@ function testAssetsAndPackagingConfig() {
 }
 
 testVoiceCommands();
-testCodecHeadersAndExtensions();
+testCodecHeadersExtensionsAndChapters();
+testPodcastRssAndUrlSafety();
 testHardwarePriorityRouting();
-testAssetsAndPackagingConfig();
+testAssetsAndNoAndroidAutoConfig();
 
 console.log('ALL APOLLO AUDIT TESTS PASSED SUCCESSFULLY.');

@@ -22,7 +22,11 @@ const EXAMPLE_COMMANDS = [
   'NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...',
   'SAVE PLAYLIST',
   'PLAY 1',
-  'PLAY [Song 1] PLAYLIST',
+  'SKIP FORWARD 30',
+  'REWIND 15',
+  'SPEED 1.5',
+  'BOOKMARK',
+  'SLEEP TIMER 30',
   'ERASE PLAYLIST',
 ];
 

@@ -1,8 +1,20 @@
-import { Track } from '../types/audio';
+import {
+  Bookmark,
+  ChapterMarker,
+  MediaCategory,
+  PodcastSubscription,
+  Track,
+} from '../types/audio';
 
 const DB_NAME = 'apollo_music_player_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'local_tracks';
+
+const STORAGE_RESUME_KEY = 'apollo_resume_positions_v1';
+const STORAGE_BOOKMARKS_KEY = 'apollo_bookmarks_v1';
+const STORAGE_SPEED_KEY = 'apollo_playback_speed_v1';
+const STORAGE_PODCASTS_KEY = 'apollo_podcast_feeds_v1';
+const STORAGE_RADIO_KEY = 'apollo_radio_stations_v1';
 
 export interface StoredLocalTrackRecord {
   id: string;
@@ -17,6 +29,8 @@ export interface StoredLocalTrackRecord {
   bitrateKbps?: number;
   durationSec: number;
   fileName?: string;
+  mediaCategory?: MediaCategory;
+  chapters?: ChapterMarker[];
   addedAt: number;
   fileBlob: Blob;
 }
@@ -66,6 +80,8 @@ export async function saveLocalTrackToDb(track: Track, fileBlob: Blob): Promise<
     bitrateKbps: track.bitrateKbps,
     durationSec: track.durationSec,
     fileName: track.fileName,
+    mediaCategory: track.mediaCategory ?? 'music',
+    chapters: track.chapters,
     addedAt: Date.now(),
     fileBlob,
   };
@@ -75,6 +91,44 @@ export async function saveLocalTrackToDb(track: Track, fileBlob: Blob): Promise<
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       store.put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function updateLocalTrackMetadataInDb(track: Track): Promise<void> {
+  const db = await openLibraryDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const getReq = store.get(track.id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as StoredLocalTrackRecord | undefined;
+        if (existing) {
+          store.put({
+            ...existing,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            genre: track.genre,
+            mediaCategory: track.mediaCategory ?? existing.mediaCategory ?? 'music',
+            chapters: track.chapters ?? existing.chapters,
+          });
+        }
+      };
       tx.oncomplete = () => {
         db.close();
         resolve();
@@ -119,6 +173,8 @@ export async function loadLocalTrackEntriesFromDb(): Promise<
             bitrateKbps: rec.bitrateKbps,
             durationSec: rec.durationSec,
             fileName: rec.fileName,
+            mediaCategory: rec.mediaCategory ?? (rec.format === 'M4B' ? 'audiobook' : 'music'),
+            chapters: rec.chapters,
             sourceType: 'local-file' as const,
             objectUrl: URL.createObjectURL(rec.fileBlob),
           },
@@ -166,4 +222,99 @@ export async function deleteLocalTrackFromDb(id: string): Promise<void> {
       resolve();
     }
   });
+}
+
+export function loadResumePositions(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(STORAGE_RESUME_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, number>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveResumePositions(positions: Record<string, number>): void {
+  try {
+    localStorage.setItem(STORAGE_RESUME_KEY, JSON.stringify(positions));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadBookmarks(): Bookmark[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_BOOKMARKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Bookmark[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBookmarks(bookmarks: Bookmark[]): void {
+  try {
+    localStorage.setItem(STORAGE_BOOKMARKS_KEY, JSON.stringify(bookmarks));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPlaybackSpeed(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_SPEED_KEY);
+    const num = raw ? Number(raw) : 1;
+    if (Number.isFinite(num) && num >= 0.75 && num <= 2.5) return num;
+    return 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function savePlaybackSpeed(speed: number): void {
+  try {
+    localStorage.setItem(STORAGE_SPEED_KEY, String(speed));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPodcastSubscriptions(): PodcastSubscription[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PODCASTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as PodcastSubscription[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePodcastSubscriptions(feeds: PodcastSubscription[]): void {
+  try {
+    localStorage.setItem(STORAGE_PODCASTS_KEY, JSON.stringify(feeds));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadRadioStations(): Track[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_RADIO_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Track[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRadioStations(stations: Track[]): void {
+  try {
+    localStorage.setItem(STORAGE_RADIO_KEY, JSON.stringify(stations));
+  } catch {
+    // ignore
+  }
 }

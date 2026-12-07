@@ -1,4 +1,5 @@
-import { AudioFormat, Track } from '../types/audio';
+import { AudioFormat, MediaCategory, Track } from '../types/audio';
+import { extractChaptersAndMetadataFromFile } from './chapterParser';
 
 interface ParsedHeaderInfo {
   format: AudioFormat;
@@ -109,6 +110,7 @@ export function decodeAiffToAudioBuffer(
 
 export function detectFormatFromExtension(filename: string, mimeType: string): AudioFormat {
   const lower = filename.toLowerCase();
+  if (lower.endsWith('.m4b') || mimeType.includes('m4b')) return 'M4B';
   if (lower.endsWith('.flac') || mimeType.includes('flac')) return 'FLAC';
   if (lower.endsWith('.wav') || mimeType.includes('wav')) return 'WAV';
   if (lower.endsWith('.alac') || lower.endsWith('.m4a')) return 'ALAC';
@@ -124,6 +126,8 @@ export function getCodecDescriptor(format: AudioFormat): {
   defaultBitDepth: number;
 } {
   switch (format) {
+    case 'M4B':
+      return { codec: 'M4B Chaptered Audiobook (AAC/MP4)', defaultSampleRate: 44100, defaultBitDepth: 16 };
     case 'FLAC':
       return { codec: 'FLAC Lossless', defaultSampleRate: 96000, defaultBitDepth: 24 };
     case 'WAV':
@@ -135,7 +139,7 @@ export function getCodecDescriptor(format: AudioFormat): {
     case 'AAC':
       return { codec: 'AAC-LC (MPEG-4)', defaultSampleRate: 48000, defaultBitDepth: 16 };
     case 'OGG':
-      return { codec: 'Ogg Vorbis', defaultSampleRate: 48000, defaultBitDepth: 16 };
+      return { codec: 'Ogg Vorbis / Opus', defaultSampleRate: 48000, defaultBitDepth: 16 };
     case 'MP3':
     default:
       return { codec: 'MPEG-1 Audio Layer III', defaultSampleRate: 44100, defaultBitDepth: 16 };
@@ -203,15 +207,16 @@ export async function decodeAiffFromObjectUrl(
 
 export async function inspectAndImportAudioFile(
   file: File,
-  audioCtx: AudioContext | null
+  audioCtx: AudioContext | null,
+  preferredCategory?: MediaCategory
 ): Promise<Track> {
   const format = detectFormatFromExtension(file.name, file.type);
-  // Read only the first 64KB for header parsing if file is large & streamable
   const headSlice = await file.slice(0, Math.min(file.size, 65536)).arrayBuffer();
   const parsed = parseAudioHeaderMetadata(headSlice, format);
+  const extracted = await extractChaptersAndMetadataFromFile(file, format);
 
   let decodedBuffer: AudioBuffer | undefined;
-  let durationSec = 180;
+  let durationSec = extracted.durationSec ?? 180;
   const objectUrl = URL.createObjectURL(file);
 
   if (format === 'AIFF' && audioCtx) {
@@ -226,7 +231,11 @@ export async function inspectAndImportAudioFile(
       );
       durationSec = Math.max(1, Math.round(decodedBuffer.duration));
     }
-  } else if (file.size <= STREAMABLE_THRESHOLD_BYTES && audioCtx) {
+  } else if (
+    format !== 'M4B' &&
+    file.size <= STREAMABLE_THRESHOLD_BYTES &&
+    audioCtx
+  ) {
     try {
       const fullBuffer = await file.arrayBuffer();
       decodedBuffer = await audioCtx.decodeAudioData(fullBuffer);
@@ -235,11 +244,11 @@ export async function inspectAndImportAudioFile(
         parsed.bitrateKbps = Math.round((file.size * 8) / (durationSec * 1000));
       }
     } catch {
-      durationSec = await probeAudioDuration(objectUrl);
+      durationSec = await probeAudioDuration(objectUrl, extracted.durationSec);
     }
   } else {
-    // Stream large lossless files natively via HTMLAudioElement to prevent Android RAM spikes
-    durationSec = await probeAudioDuration(objectUrl);
+    // Stream .m4b audiobooks and large lossless files via HTMLAudioElement to prevent mobile OOM
+    durationSec = await probeAudioDuration(objectUrl, extracted.durationSec);
     if (!parsed.bitrateKbps && durationSec > 0) {
       parsed.bitrateKbps = Math.round((file.size * 8) / (durationSec * 1000));
     }
@@ -247,18 +256,31 @@ export async function inspectAndImportAudioFile(
 
   const cleanName = file.name.replace(/\.[^/.]+$/, '');
   const parts = cleanName.split(/\s*-\s*/);
-  const artist = parts.length > 1 ? parts[0].trim() : 'Local Library';
-  const title = parts.length > 1 ? parts.slice(1).join(' - ').trim() : cleanName.trim();
+  const fallbackArtist = parts.length > 1 ? parts[0].trim() : 'Local Library';
+  const fallbackTitle =
+    parts.length > 1 ? parts.slice(1).join(' - ').trim() : cleanName.trim();
+
+  const resolvedCategory: MediaCategory =
+    preferredCategory ??
+    (format === 'M4B' || extracted.chapters.length > 0 ? 'audiobook' : 'music');
+
+  const genre =
+    resolvedCategory === 'audiobook'
+      ? 'Audiobook'
+      : resolvedCategory === 'podcast'
+        ? 'Podcast'
+        : format === 'FLAC' || format === 'ALAC' || format === 'AIFF'
+          ? 'Hi-Res Local'
+          : 'Local Audio';
 
   return {
     id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    title,
-    artist,
-    album: 'Imported Device Audio',
-    genre:
-      format === 'FLAC' || format === 'ALAC' || format === 'AIFF'
-        ? 'Hi-Res Local'
-        : 'Local Audio',
+    title: extracted.title || fallbackTitle,
+    artist: extracted.artist || fallbackArtist,
+    album:
+      extracted.album ||
+      (resolvedCategory === 'audiobook' ? 'Audiobook Shelf' : 'Imported Device Audio'),
+    genre,
     format: parsed.format,
     codec: parsed.codec,
     sampleRate: parsed.sampleRate,
@@ -266,20 +288,26 @@ export async function inspectAndImportAudioFile(
     bitrateKbps: parsed.bitrateKbps,
     durationSec,
     sourceType: 'local-file',
+    mediaCategory: resolvedCategory,
+    chapters: extracted.chapters.length > 0 ? extracted.chapters : undefined,
     objectUrl,
     audioBuffer: decodedBuffer,
     fileName: file.name,
   };
 }
 
-function probeAudioDuration(objectUrl: string): Promise<number> {
+function probeAudioDuration(objectUrl: string, fallbackSec?: number): Promise<number> {
   return new Promise((resolve) => {
     const audio = new Audio();
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => {
-      resolve(Number.isFinite(audio.duration) ? Math.max(1, Math.round(audio.duration)) : 180);
+      resolve(
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? Math.max(1, Math.round(audio.duration))
+          : fallbackSec ?? 180
+      );
     };
-    audio.onerror = () => resolve(180);
+    audio.onerror = () => resolve(fallbackSec ?? 180);
     audio.src = objectUrl;
   });
 }
@@ -295,11 +323,12 @@ export function getBrowserCodecSupportMatrix(): Array<{
 
   return [
     { format: 'FLAC', extension: '.flac', codec: 'FLAC Lossless', supported: check('audio/flac') ? 'Native' : 'DSP Decoded' },
+    { format: 'M4B', extension: '.m4b', codec: 'Audiobook Chapters', supported: check('audio/mp4') ? 'Native' : 'DSP Decoded' },
     { format: 'WAV', extension: '.wav', codec: 'Uncompressed PCM', supported: check('audio/wav') ? 'Native' : 'DSP Decoded' },
     { format: 'ALAC', extension: '.alac / .m4a', codec: 'Apple Lossless', supported: check('audio/mp4; codecs="alac"') ? 'Native' : 'DSP Decoded' },
     { format: 'AIFF', extension: '.aiff', codec: 'PCM Interchange', supported: check('audio/aiff') ? 'Native' : 'DSP Decoded' },
     { format: 'MP3', extension: '.mp3', codec: 'MPEG-1 Layer III', supported: check('audio/mpeg') ? 'Native' : 'DSP Decoded' },
     { format: 'AAC', extension: '.aac', codec: 'AAC-LC', supported: check('audio/aac') ? 'Native' : 'DSP Decoded' },
-    { format: 'OGG', extension: '.ogg', codec: 'Ogg Vorbis', supported: check('audio/ogg; codecs="vorbis"') ? 'Native' : 'DSP Decoded' },
+    { format: 'OGG', extension: '.ogg / .opus', codec: 'Ogg Vorbis / Opus', supported: check('audio/ogg; codecs="vorbis"') ? 'Native' : 'DSP Decoded' },
   ];
 }

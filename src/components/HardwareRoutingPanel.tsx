@@ -9,7 +9,7 @@ import {
   Smartphone,
   Usb,
 } from 'lucide-react';
-import { EqBands } from '../services/audioEngine';
+import { EQ_PRESETS, EqBands, EqPresetId } from '../services/audioEngine';
 import { BatteryState, OutputDeviceType, OutputRoute, PowerMode } from '../types/audio';
 
 interface HardwareRoutingPanelProps {
@@ -268,19 +268,36 @@ export function HardwareRoutingPanel({
           </div>
         </div>
 
-        {/* 3-Band Parametric EQ */}
+        {/* 3-Band Parametric EQ + Presets */}
         <div className="space-y-3 pt-1">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-zinc-300">
               Hardware DSP Equalizer {hiFiActive ? '' : '(Bypassed in Battery Saver)'}
             </span>
-            <button
-              type="button"
-              onClick={() => onChangeEq({ bass: 0, mid: 0, treble: 0 })}
-              className="text-xs text-zinc-400 hover:text-zinc-200"
-            >
-              Flat Reset
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(Object.keys(EQ_PRESETS) as EqPresetId[]).map((presetKey) => {
+                const preset = EQ_PRESETS[presetKey];
+                const isSelected =
+                  eq.bass === preset.bands.bass &&
+                  eq.mid === preset.bands.mid &&
+                  eq.treble === preset.bands.treble;
+                return (
+                  <button
+                    key={presetKey}
+                    type="button"
+                    disabled={!hiFiActive}
+                    onClick={() => onChangeEq({ ...preset.bands })}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                      isSelected
+                        ? 'bg-amber-500 text-zinc-950 font-semibold'
+                        : 'bg-white/6 hover:bg-white/12 text-zinc-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
           <div className="grid grid-cols-3 gap-4">
             {(

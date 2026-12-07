@@ -5,7 +5,17 @@ export type AudioFormat =
   | 'AIFF'
   | 'MP3'
   | 'AAC'
-  | 'OGG';
+  | 'OGG'
+  | 'M4B';
+
+export type MediaCategory = 'music' | 'audiobook' | 'podcast' | 'radio';
+
+export interface ChapterMarker {
+  id: string;
+  title: string;
+  startSec: number;
+  endSec?: number;
+}
 
 export type SynthPresetId =
   | 'mozart_sonata'
@@ -32,12 +42,50 @@ export interface Track {
   bitrateKbps?: number;
   durationSec: number;
   coverUrl?: string;
-  sourceType: 'builtin-synth' | 'local-file';
+  sourceType: 'builtin-synth' | 'local-file' | 'podcast-episode' | 'radio-stream';
+  mediaCategory?: MediaCategory;
   objectUrl?: string;
+  streamUrl?: string;
   audioBuffer?: AudioBuffer;
   fileName?: string;
+  chapters?: ChapterMarker[];
+  isLiveStream?: boolean;
+  feedId?: string;
+  description?: string;
   synthPreset?: SynthPresetId;
 }
+
+export interface Bookmark {
+  id: string;
+  trackId: string;
+  title: string;
+  positionSec: number;
+  createdAt: number;
+}
+
+export interface PodcastEpisodeItem {
+  id: string;
+  title: string;
+  audioUrl: string;
+  durationSec: number;
+  pubDate?: string;
+  description?: string;
+  coverUrl?: string;
+  chapters?: ChapterMarker[];
+}
+
+export interface PodcastSubscription {
+  id: string;
+  title: string;
+  author: string;
+  feedUrl: string;
+  coverUrl?: string;
+  description?: string;
+  lastUpdated: number;
+  episodes: PodcastEpisodeItem[];
+}
+
+export type SleepTimerOption = 'off' | '15m' | '30m' | '60m' | 'end_of_track';
 
 export interface SavedPlaylist {
   number: number;

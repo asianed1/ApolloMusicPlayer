@@ -1,6 +1,7 @@
 import {
   PendingConfirmation,
   SavedPlaylist,
+  SleepTimerOption,
   Track,
 } from '../types/audio';
 
@@ -259,7 +260,7 @@ export function matchTrackByQuery(
 
   const cleaned = cleanStutteredTranscript(query);
   const q = normalizeQuery(cleaned)
-    .replace(/^(?:the|a|an|song|track|music|by|play)\s+/i, '')
+    .replace(/^(?:the|a|an|song|track|music|audiobook|book|podcast|episode|radio|station|by|play)\s+/i, '')
     .trim();
   if (!q) return null;
 
@@ -353,12 +354,62 @@ export type ParsedVoiceAction =
   | { type: 'transport_pause' }
   | { type: 'transport_next' }
   | { type: 'transport_prev' }
+  | { type: 'skip_seconds'; deltaSec: number }
+  | { type: 'set_speed'; speed: number }
+  | { type: 'set_sleep_timer'; option: SleepTimerOption }
+  | { type: 'add_bookmark' }
   | { type: 'mic_off' }
   | { type: 'unknown'; raw: string };
+
+function parseSpokenSpeed(raw: string): number | null {
+  const s = raw
+    .toLowerCase()
+    .replace(/\bx\b/g, '')
+    .replace(/times/g, '')
+    .trim();
+  if (!s) return null;
+  if (s === 'normal' || s === 'default' || s === 'reset') return 1.0;
+
+  // Handle "1 point 5" / "one point five" / "1 5" (from decimal dot stripped by normalizeQuery)
+  const pointParts = s.split(/\s+point\s+/);
+  if (pointParts.length === 2) {
+    const whole = pointParts[0] ? parseSpokenNumber(pointParts[0]) ?? 0 : 0;
+    const fracRaw = pointParts[1].trim().split(' ').map((w) => parseSpokenNumber(w) ?? w).join('');
+    const num = Number(`${whole}.${fracRaw}`);
+    if (Number.isFinite(num) && num >= 0.5 && num <= 3) {
+      return Math.max(0.75, Math.min(2.5, Math.round(num * 100) / 100));
+    }
+  }
+
+  const tokens = s.split(/\s+/).filter(Boolean);
+  if (tokens.length === 2 && /^\d+$/.test(tokens[0]) && /^\d{1,2}$/.test(tokens[1])) {
+    const num = Number(`${tokens[0]}.${tokens[1]}`);
+    if (Number.isFinite(num) && num >= 0.5 && num <= 3) {
+      return Math.max(0.75, Math.min(2.5, Math.round(num * 100) / 100));
+    }
+  }
+
+  const single = parseSpokenNumber(s);
+  if (single !== null && single >= 1 && single <= 2.5) {
+    return single;
+  }
+  return null;
+}
 
 function isThenConnectorWord(word: string): boolean {
   const w = word.toLowerCase().replace(/[^a-z]/g, '');
   if (!w) return false;
+  if (
+    w === 'the' ||
+    w === 'they' ||
+    w === 'them' ||
+    w === 'this' ||
+    w === 'that' ||
+    w === 'ten' ||
+    w === 'tin'
+  ) {
+    return false;
+  }
   if (
     w === 'then' ||
     w === 'than' ||
@@ -633,6 +684,69 @@ export function parseVoiceCommand(
       type: 'play_starting_song_playlist',
       songQuery: playStartingMatch[1].trim(),
     };
+  }
+
+  // 8b. Spoken Audiobook / Podcast Controls: BOOKMARK, SLEEP TIMER, SPEED, SKIP / REWIND
+  if (/^(?:add\s+|save\s+)?(?:a\s+)?bookmark$|^(?:mark\s+(?:spot|position))$/.test(stripped)) {
+    return { type: 'add_bookmark' };
+  }
+
+  if (
+    /^(?:sleep(?:\s+timer)?\s+(?:off|cancel|stop)|cancel\s+sleep(?:\s+timer)?)$/.test(stripped)
+  ) {
+    return { type: 'set_sleep_timer', option: 'off' };
+  }
+  if (/^sleep(?:\s+timer)?\s+(?:at\s+)?end\s+of\s+(?:track|chapter|book|episode)$/.test(stripped)) {
+    return { type: 'set_sleep_timer', option: 'end_of_track' };
+  }
+  const sleepMatch = stripped.match(
+    /^(?:set\s+)?sleep(?:\s+timer)?\s+(?:to\s+|for\s+)?([a-z0-9\s]+?)(?:\s+minutes?)?$/
+  );
+  if (sleepMatch) {
+    const mins = parseSpokenNumber(sleepMatch[1]);
+    if (mins !== null && mins > 0) {
+      const option: SleepTimerOption = mins <= 20 ? '15m' : mins <= 45 ? '30m' : '60m';
+      return { type: 'set_sleep_timer', option };
+    }
+  }
+
+  if (/^(?:normal\s+speed|reset\s+speed|regular\s+speed)$/.test(stripped)) {
+    return { type: 'set_speed', speed: 1.0 };
+  }
+  const speedMatch = stripped.match(
+    /^(?:set\s+)?(?:playback\s+)?speed\s+(?:to\s+)?(.+)$/
+  );
+  if (speedMatch) {
+    const spd = parseSpokenSpeed(speedMatch[1]);
+    if (spd !== null) {
+      return { type: 'set_speed', speed: spd };
+    }
+  }
+
+  const forwardMatch = stripped.match(
+    /^(?:skip\s+forward|skip\s+ahead|jump\s+forward|jump\s+ahead|fast\s+forward|forward|skip)\s+([a-z0-9]+)(?:\s+seconds?)?$/
+  );
+  if (forwardMatch) {
+    const sec = parseSpokenNumber(forwardMatch[1]);
+    if (sec !== null && sec > 0 && sec <= 600) {
+      return { type: 'skip_seconds', deltaSec: sec };
+    }
+  }
+  if (/^fast\s+forward$|^skip\s+ahead$|^skip\s+forward$/.test(stripped)) {
+    return { type: 'skip_seconds', deltaSec: 30 };
+  }
+
+  const rewindMatch = stripped.match(
+    /^(?:rewind|skip\s+back|jump\s+back|go\s+back|back)\s+([a-z0-9]+)(?:\s+seconds?)?$/
+  );
+  if (rewindMatch) {
+    const sec = parseSpokenNumber(rewindMatch[1]);
+    if (sec !== null && sec > 0 && sec <= 600) {
+      return { type: 'skip_seconds', deltaSec: -sec };
+    }
+  }
+  if (/^rewind$|^skip\s+back$|^jump\s+back$/.test(stripped)) {
+    return { type: 'skip_seconds', deltaSec: -15 };
   }
 
   // 9. Standard transport commands (with fuzzy tolerance)

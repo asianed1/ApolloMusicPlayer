@@ -1,0 +1,387 @@
+import { useState } from 'react';
+import {
+  ListPlus,
+  Play,
+  Podcast,
+  Radio,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
+import { episodeToTrack } from '../services/mediaFeedService';
+import { PodcastSubscription, Track } from '../types/audio';
+
+interface PodcastRadioManagerProps {
+  podcasts: PodcastSubscription[];
+  radioStations: Track[];
+  currentTrackId: string | null;
+  resumePositions: Record<string, number>;
+  onSubscribePodcast: (feedUrl: string) => Promise<void>;
+  onRefreshPodcast: (feed: PodcastSubscription) => Promise<void>;
+  onRemovePodcast: (feedId: string) => void;
+  onAddRadioStation: (name: string, streamUrl: string, genre: string) => Promise<void>;
+  onRemoveRadioStation: (stationId: string) => void;
+  onPlayTrack: (track: Track) => void;
+  onAddToQueue: (track: Track) => void;
+}
+
+function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${rem.toString().padStart(2, '0')}`;
+  return `${m}:${rem.toString().padStart(2, '0')}`;
+}
+
+export function PodcastRadioManager({
+  podcasts,
+  radioStations,
+  currentTrackId,
+  resumePositions,
+  onSubscribePodcast,
+  onRefreshPodcast,
+  onRemovePodcast,
+  onAddRadioStation,
+  onRemoveRadioStation,
+  onPlayTrack,
+  onAddToQueue,
+}: PodcastRadioManagerProps) {
+  const [rssUrl, setRssUrl] = useState('');
+  const [rssBusy, setRssBusy] = useState(false);
+  const [rssError, setRssError] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [expandedFeedId, setExpandedFeedId] = useState<string | null>(
+    podcasts[0]?.id ?? null
+  );
+
+  const [stationName, setStationName] = useState('');
+  const [stationUrl, setStationUrl] = useState('');
+  const [stationGenre, setStationGenre] = useState('');
+  const [radioError, setRadioError] = useState<string | null>(null);
+
+  const handleSubscribe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rssUrl.trim()) return;
+    setRssError(null);
+    setRssBusy(true);
+    try {
+      await onSubscribePodcast(rssUrl.trim());
+      setRssUrl('');
+    } catch (err) {
+      setRssError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load podcast RSS feed. Note: desktop browsers require CORS headers; Android APK fetches feeds natively.'
+      );
+    } finally {
+      setRssBusy(false);
+    }
+  };
+
+  const handleRefresh = async (feed: PodcastSubscription) => {
+    setRssError(null);
+    setRefreshingId(feed.id);
+    try {
+      await onRefreshPodcast(feed);
+    } catch (err) {
+      setRssError(err instanceof Error ? err.message : 'Unable to refresh feed.');
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const handleAddStation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!stationUrl.trim()) return;
+    setRadioError(null);
+    try {
+      await onAddRadioStation(
+        stationName.trim(),
+        stationUrl.trim(),
+        stationGenre.trim() || 'Internet Radio'
+      );
+      setStationName('');
+      setStationUrl('');
+      setStationGenre('');
+    } catch (err) {
+      setRadioError(err instanceof Error ? err.message : 'Invalid stream URL.');
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Podcast RSS Feeds */}
+      <section className="space-y-4">
+        <div className="flex items-center gap-2">
+          <Podcast className="w-4 h-4 text-amber-400" />
+          <div>
+            <h4 className="text-sm font-semibold text-zinc-100">
+              Podcast RSS Subscriptions
+            </h4>
+            <p className="text-xs text-zinc-400">
+              Paste any public http/https podcast RSS feed URL to stream episodes natively in Apollo.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="url"
+            value={rssUrl}
+            onChange={(e) => setRssUrl(e.target.value)}
+            placeholder="https://example.com/podcast/feed.xml"
+            className="flex-1 h-11 px-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+          />
+          <button
+            type="submit"
+            disabled={rssBusy}
+            className="min-h-[44px] px-4 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            {rssBusy ? 'Loading Feed...' : 'Subscribe RSS'}
+          </button>
+        </form>
+
+        {rssError && (
+          <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+            {rssError}
+          </p>
+        )}
+
+        {podcasts.length === 0 ? (
+          <div className="rounded-xl border border-white/8 bg-[#111317] p-4 text-xs text-zinc-400">
+            No podcast RSS feeds subscribed yet.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {podcasts.map((feed) => {
+              const isExpanded = expandedFeedId === feed.id;
+              return (
+                <div
+                  key={feed.id}
+                  className="rounded-xl border border-white/10 bg-[#111317] overflow-hidden"
+                >
+                  <div className="p-3.5 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedFeedId(isExpanded ? null : feed.id)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      {feed.coverUrl ? (
+                        <img
+                          src={feed.coverUrl}
+                          alt={feed.title}
+                          referrerPolicy="no-referrer"
+                          className="w-11 h-11 rounded-lg object-cover shrink-0 bg-zinc-900"
+                        />
+                      ) : (
+                        <div className="w-11 h-11 rounded-lg bg-[#181B20] border border-white/8 flex items-center justify-center shrink-0 text-amber-400">
+                          <Podcast className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-zinc-100 truncate">
+                          {feed.title}
+                        </p>
+                        <p className="text-xs text-zinc-400 truncate">
+                          {feed.author} · {feed.episodes.length} episodes
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleRefresh(feed)}
+                        disabled={refreshingId === feed.id}
+                        aria-label={`Refresh ${feed.title}`}
+                        className="min-h-[40px] min-w-[40px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center justify-center transition-colors"
+                      >
+                        <RefreshCw
+                          className={`w-4 h-4 ${refreshingId === feed.id ? 'animate-spin' : ''}`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemovePodcast(feed.id)}
+                        aria-label={`Unsubscribe ${feed.title}`}
+                        className="min-h-[40px] min-w-[40px] rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="border-t border-white/8 divide-y divide-white/6 max-h-80 overflow-y-auto">
+                      {feed.episodes.slice(0, 25).map((ep) => {
+                        const track = episodeToTrack(feed, ep);
+                        const isPlayingThis = currentTrackId === track.id;
+                        const savedPos = resumePositions[track.id];
+
+                        return (
+                          <div
+                            key={ep.id}
+                            className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onPlayTrack(track)}
+                              className="flex-1 min-w-0 text-left space-y-0.5"
+                            >
+                              <p
+                                className={`text-sm font-medium truncate ${
+                                  isPlayingThis ? 'text-amber-400' : 'text-zinc-100 hover:text-amber-200'
+                                }`}
+                              >
+                                {ep.title}
+                              </p>
+                              <p className="text-xs text-zinc-400 font-mono tabular-nums">
+                                {formatDuration(ep.durationSec)}
+                                {savedPos && savedPos > 10
+                                  ? ` · Resume at ${formatDuration(savedPos)}`
+                                  : ''}
+                              </p>
+                            </button>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onPlayTrack(track)}
+                                aria-label={`Play ${ep.title}`}
+                                className="min-h-[38px] min-w-[38px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 flex items-center justify-center transition-colors"
+                              >
+                                <Play className="w-4 h-4 fill-current" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onAddToQueue(track)}
+                                aria-label={`Queue ${ep.title}`}
+                                className="min-h-[38px] min-w-[38px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center justify-center transition-colors"
+                              >
+                                <ListPlus className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Internet Radio Stations */}
+      <section className="space-y-4">
+        <div className="flex items-center gap-2">
+          <Radio className="w-4 h-4 text-amber-400" />
+          <div>
+            <h4 className="text-sm font-semibold text-zinc-100">
+              Internet Radio Streams
+            </h4>
+            <p className="text-xs text-zinc-400">
+              Save direct Icecast, Shoutcast, MP3, AAC, or HLS stream URLs and stream inside Apollo.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleAddStation} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <input
+            type="text"
+            value={stationName}
+            onChange={(e) => setStationName(e.target.value)}
+            placeholder="Station name (e.g. Jazz24)"
+            className="sm:col-span-4 h-11 px-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+          />
+          <input
+            type="url"
+            value={stationUrl}
+            onChange={(e) => setStationUrl(e.target.value)}
+            placeholder="https://stream.example.org/live.mp3"
+            className="sm:col-span-4 h-11 px-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+          />
+          <input
+            type="text"
+            value={stationGenre}
+            onChange={(e) => setStationGenre(e.target.value)}
+            placeholder="Genre (optional)"
+            className="sm:col-span-2 h-11 px-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+          />
+          <button
+            type="submit"
+            className="sm:col-span-2 min-h-[44px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold whitespace-nowrap transition-colors"
+          >
+            Add Station
+          </button>
+        </form>
+
+        {radioError && (
+          <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+            {radioError}
+          </p>
+        )}
+
+        {radioStations.length === 0 ? (
+          <div className="rounded-xl border border-white/8 bg-[#111317] p-4 text-xs text-zinc-400">
+            No internet radio stations saved yet.
+          </div>
+        ) : (
+          <div className="divide-y divide-white/8 border-y border-white/8">
+            {radioStations.map((station) => {
+              const isPlayingThis = currentTrackId === station.id;
+              return (
+                <div
+                  key={station.id}
+                  className="py-2.5 flex items-center justify-between gap-3"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(station)}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left"
+                  >
+                    <div className="w-10 h-10 rounded-lg bg-[#181B20] border border-white/8 flex items-center justify-center shrink-0 text-amber-400">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p
+                        className={`text-sm font-medium truncate ${
+                          isPlayingThis ? 'text-amber-400' : 'text-zinc-100'
+                        }`}
+                      >
+                        {station.title}
+                      </p>
+                      <p className="text-xs text-zinc-400 truncate">
+                        LIVE STREAM · {station.genre} · {station.format}
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(station)}
+                      className="min-h-[40px] px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>Listen</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveRadioStation(station.id)}
+                      aria-label={`Remove ${station.title}`}
+                      className="min-h-[40px] min-w-[40px] rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

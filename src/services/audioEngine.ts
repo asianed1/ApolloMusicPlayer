@@ -121,6 +121,18 @@ export interface EqBands {
   treble: number;
 }
 
+export type EqPresetId = 'flat' | 'voice_clarity' | 'warm' | 'bright';
+
+export const EQ_PRESETS: Record<
+  EqPresetId,
+  { label: string; bands: EqBands }
+> = {
+  flat: { label: 'Flat', bands: { bass: 0, mid: 0, treble: 0 } },
+  voice_clarity: { label: 'Voice Clarity', bands: { bass: -3, mid: 4, treble: 2 } },
+  warm: { label: 'Warm', bands: { bass: 3, mid: 0, treble: -2 } },
+  bright: { label: 'Bright', bands: { bass: -1, mid: 1, treble: 4 } },
+};
+
 class ApolloAudioEngine {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -131,6 +143,8 @@ class ApolloAudioEngine {
   private hifiLimiterFilter: BiquadFilterNode | null = null;
 
   private htmlAudio: HTMLAudioElement | null = null;
+  // Separate HTMLAudioElement without crossOrigin="anonymous" so public podcast RSS MP3s & Icecast radio streams play without CORS errors
+  private remoteAudio: HTMLAudioElement | null = null;
   private mediaElementSource: MediaElementAudioSourceNode | null = null;
   private bufferSource: AudioBufferSourceNode | null = null;
 
@@ -142,10 +156,12 @@ class ApolloAudioEngine {
   private isPlaying = false;
   private currentTimeSec = 0;
   private volume = 0.82;
+  private playbackSpeed = 1.0;
   private hiFiEnabled = true;
 
   private onTimeUpdateCb?: (timeSec: number) => void;
   private onEndedCb?: () => void;
+  private onDurationDetectedCb?: (trackId: string, durationSec: number) => void;
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -200,9 +216,29 @@ class ApolloAudioEngine {
     return this.analyser;
   }
 
-  public setCallbacks(onTimeUpdate: (t: number) => void, onEnded: () => void) {
+  public isStreamingRemote(): boolean {
+    return (
+      this.isPlaying &&
+      Boolean(
+        this.currentTrack &&
+          (this.currentTrack.sourceType === 'podcast-episode' ||
+            this.currentTrack.sourceType === 'radio-stream')
+      )
+    );
+  }
+
+  public getCurrentTime(): number {
+    return this.currentTimeSec;
+  }
+
+  public setCallbacks(
+    onTimeUpdate: (t: number) => void,
+    onEnded: () => void,
+    onDurationDetected?: (trackId: string, durationSec: number) => void
+  ) {
     this.onTimeUpdateCb = onTimeUpdate;
     this.onEndedCb = onEnded;
+    this.onDurationDetectedCb = onDurationDetected;
   }
 
   public setVolume(vol: number) {
@@ -210,6 +246,45 @@ class ApolloAudioEngine {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.02);
     }
+    if (this.remoteAudio) {
+      this.remoteAudio.volume = this.volume;
+    }
+  }
+
+  public setPlaybackSpeed(rate: number) {
+    const clamped = Math.max(0.75, Math.min(2.5, Math.round(rate * 100) / 100));
+    this.playbackSpeed = clamped;
+    if (this.htmlAudio) {
+      this.htmlAudio.playbackRate = clamped;
+      this.applyPreservesPitch(this.htmlAudio);
+    }
+    if (this.remoteAudio) {
+      this.remoteAudio.playbackRate = clamped;
+      this.applyPreservesPitch(this.remoteAudio);
+    }
+    if (this.bufferSource && this.ctx) {
+      this.bufferSource.playbackRate.setTargetAtTime(clamped, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  private applyPreservesPitch(el: HTMLAudioElement) {
+    const pitchEl = el as unknown as {
+      preservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+    };
+    if ('preservesPitch' in pitchEl) pitchEl.preservesPitch = true;
+    if ('webkitPreservesPitch' in pitchEl) pitchEl.webkitPreservesPitch = true;
+  }
+
+  public skipBy(deltaSec: number): number {
+    if (!this.currentTrack || this.currentTrack.isLiveStream) {
+      return this.currentTimeSec;
+    }
+    const maxDur =
+      this.currentTrack.durationSec > 0 ? this.currentTrack.durationSec : Number.MAX_SAFE_INTEGER;
+    const next = Math.max(0, Math.min(maxDur, this.currentTimeSec + deltaSec));
+    this.seek(next);
+    return next;
   }
 
   public setEq(eq: EqBands) {
@@ -238,10 +313,12 @@ class ApolloAudioEngine {
       if (ctxAny && typeof ctxAny.setSinkId === 'function') {
         await ctxAny.setSinkId(sinkId);
       }
-      if (this.htmlAudio) {
-        const elAny = this.htmlAudio as unknown as { setSinkId?: (id: string) => Promise<void> };
-        if (typeof elAny.setSinkId === 'function') {
-          await elAny.setSinkId(sinkId);
+      for (const el of [this.htmlAudio, this.remoteAudio]) {
+        if (el) {
+          const elAny = el as unknown as { setSinkId?: (id: string) => Promise<void> };
+          if (typeof elAny.setSinkId === 'function') {
+            await elAny.setSinkId(sinkId);
+          }
         }
       }
     } catch {
@@ -252,7 +329,7 @@ class ApolloAudioEngine {
   public loadTrack(track: Track, startAtSec = 0) {
     this.stopInternal();
     this.currentTrack = track;
-    this.currentTimeSec = startAtSec;
+    this.currentTimeSec = track.isLiveStream ? 0 : Math.max(0, startAtSec);
     this.synthStep = 0;
     this.onTimeUpdateCb?.(this.currentTimeSec);
   }
@@ -264,12 +341,23 @@ class ApolloAudioEngine {
     if (track && track.id !== this.currentTrack?.id) {
       this.loadTrack(track, startAtSec ?? 0);
     } else if (typeof startAtSec === 'number') {
-      this.currentTimeSec = startAtSec;
+      this.currentTimeSec = targetTrack.isLiveStream ? 0 : Math.max(0, startAtSec);
+    }
+
+    this.stopSourcesOnly();
+    this.isPlaying = true;
+
+    if (
+      (targetTrack.sourceType === 'podcast-episode' ||
+        targetTrack.sourceType === 'radio-stream') &&
+      targetTrack.streamUrl
+    ) {
+      this.startRemoteStreamPlayback(targetTrack, this.currentTimeSec);
+      this.startProgressTicker();
+      return;
     }
 
     const ctx = this.ensureContext();
-    this.stopSourcesOnly();
-    this.isPlaying = true;
 
     if (targetTrack.sourceType === 'local-file') {
       if (targetTrack.audioBuffer) {
@@ -308,11 +396,31 @@ class ApolloAudioEngine {
   }
 
   public seek(sec: number) {
-    if (!this.currentTrack) return;
+    if (!this.currentTrack || this.currentTrack.isLiveStream) return;
     const clamped = Math.max(0, Math.min(this.currentTrack.durationSec, sec));
     this.currentTimeSec = clamped;
     this.onTimeUpdateCb?.(clamped);
     if (this.isPlaying) {
+      if (
+        this.htmlAudio &&
+        this.currentTrack.sourceType === 'local-file' &&
+        !this.currentTrack.audioBuffer &&
+        Number.isFinite(this.htmlAudio.duration)
+      ) {
+        this.htmlAudio.currentTime = Math.min(clamped, Math.max(0, this.htmlAudio.duration - 0.1));
+        return;
+      }
+      if (
+        this.remoteAudio &&
+        this.currentTrack.sourceType === 'podcast-episode' &&
+        Number.isFinite(this.remoteAudio.duration)
+      ) {
+        this.remoteAudio.currentTime = Math.min(
+          clamped,
+          Math.max(0, this.remoteAudio.duration - 0.1)
+        );
+        return;
+      }
       this.play(this.currentTrack, clamped);
     }
   }
@@ -321,9 +429,9 @@ class ApolloAudioEngine {
     if (!this.bassFilter) return;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    src.playbackRate.value = this.playbackSpeed;
     src.connect(this.bassFilter);
     src.onended = () => {
-      // Only fires on natural end because stopSourcesOnly clears onended first
       if (this.isPlaying) {
         this.pause();
         this.onEndedCb?.();
@@ -348,6 +456,8 @@ class ApolloAudioEngine {
     if (needsLoad) {
       audio.src = objectUrl;
     }
+    audio.playbackRate = this.playbackSpeed;
+    this.applyPreservesPitch(audio);
 
     const applySeekAndPlay = () => {
       if (offsetSec > 0 && Number.isFinite(audio.duration)) {
@@ -360,6 +470,55 @@ class ApolloAudioEngine {
 
     audio.onended = () => {
       if (this.isPlaying) {
+        this.pause();
+        this.onEndedCb?.();
+      }
+    };
+    audio.onerror = () => {
+      this.pause();
+    };
+
+    if (needsLoad && audio.readyState < 1) {
+      audio.onloadedmetadata = () => {
+        audio.onloadedmetadata = null;
+        if (this.isPlaying) applySeekAndPlay();
+      };
+    } else {
+      applySeekAndPlay();
+    }
+  }
+
+  private startRemoteStreamPlayback(track: Track, offsetSec: number) {
+    if (!track.streamUrl) return;
+    if (!this.remoteAudio) {
+      this.remoteAudio = new Audio();
+      this.remoteAudio.preload = 'metadata';
+    }
+
+    const audio = this.remoteAudio;
+    audio.volume = this.volume;
+    audio.playbackRate = track.isLiveStream ? 1.0 : this.playbackSpeed;
+    this.applyPreservesPitch(audio);
+
+    const needsLoad = audio.src !== track.streamUrl;
+    if (needsLoad) {
+      audio.src = track.streamUrl;
+    }
+
+    const applySeekAndPlay = () => {
+      if (!track.isLiveStream && offsetSec > 0 && Number.isFinite(audio.duration)) {
+        audio.currentTime = Math.min(offsetSec, Math.max(0, audio.duration - 0.1));
+      }
+      if (!track.isLiveStream && Number.isFinite(audio.duration) && audio.duration > 1) {
+        this.onDurationDetectedCb?.(track.id, Math.round(audio.duration));
+      }
+      void audio.play().catch(() => {
+        this.pause();
+      });
+    };
+
+    audio.onended = () => {
+      if (this.isPlaying && !track.isLiveStream) {
         this.pause();
         this.onEndedCb?.();
       }
@@ -443,12 +602,22 @@ class ApolloAudioEngine {
     }
     this.progressIntervalId = window.setInterval(() => {
       if (!this.isPlaying || !this.currentTrack) return;
-      if (this.htmlAudio && !this.htmlAudio.paused) {
+
+      if (this.remoteAudio && !this.remoteAudio.paused) {
+        this.currentTimeSec = this.remoteAudio.currentTime;
+      } else if (this.htmlAudio && !this.htmlAudio.paused) {
         this.currentTimeSec = this.htmlAudio.currentTime;
+      } else if (this.bufferSource) {
+        this.currentTimeSec += 0.25 * this.playbackSpeed;
       } else {
         this.currentTimeSec += 0.25;
       }
-      if (this.currentTimeSec >= this.currentTrack.durationSec) {
+
+      if (
+        !this.currentTrack.isLiveStream &&
+        this.currentTrack.durationSec > 0 &&
+        this.currentTimeSec >= this.currentTrack.durationSec
+      ) {
         this.currentTimeSec = this.currentTrack.durationSec;
         this.onTimeUpdateCb?.(this.currentTimeSec);
         this.pause();
@@ -477,6 +646,10 @@ class ApolloAudioEngine {
     if (this.htmlAudio) {
       this.htmlAudio.onended = null;
       this.htmlAudio.pause();
+    }
+    if (this.remoteAudio) {
+      this.remoteAudio.onended = null;
+      this.remoteAudio.pause();
     }
   }
 

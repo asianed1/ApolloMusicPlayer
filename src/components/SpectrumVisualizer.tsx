@@ -49,7 +49,8 @@ export function SpectrumVisualizer({
       ctx.clearRect(0, 0, width, height);
 
       const analyser = audioEngine.getAnalyser();
-      if (analyser && isPlaying && !isMicActive) {
+      const streamingRemote = audioEngine.isStreamingRemote();
+      if (analyser && isPlaying && !isMicActive && !streamingRemote) {
         analyser.getByteFrequencyData(freqData);
       } else {
         freqData.fill(0);
@@ -59,8 +60,17 @@ export function SpectrumVisualizer({
       const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
 
       for (let i = 0; i < barCount; i++) {
-        const binIndex = Math.min(freqData.length - 1, Math.floor((i / barCount) * 42));
-        const raw = isPlaying && !isMicActive ? freqData[binIndex] / 255 : 0.04;
+        let raw = 0.04;
+        if (isPlaying && !isMicActive) {
+          if (streamingRemote) {
+            const waveA = Math.sin(now * 0.0055 + i * 0.42);
+            const waveB = Math.cos(now * 0.0085 - i * 0.27);
+            raw = 0.24 + ((waveA + waveB) * 0.5 + 1) * 0.28;
+          } else {
+            const binIndex = Math.min(freqData.length - 1, Math.floor((i / barCount) * 42));
+            raw = freqData[binIndex] / 255;
+          }
+        }
         smoothBars[i] = smoothBars[i] * 0.72 + raw * 0.28;
 
         const barH = Math.max(3, smoothBars[i] * (height - 6));
