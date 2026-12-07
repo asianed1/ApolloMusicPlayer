@@ -120,16 +120,3 @@ export interface BatteryState {
   simulatedOverride: boolean;
 }
 
-export interface PendingConfirmation {
-  type: 'erase_playlist';
-  playlistNumber: number | null;
-  label: string;
-}
-
-export interface VoiceLogEntry {
-  id: string;
-  timestamp: number;
-  speaker: 'user' | 'apollo';
-  text: string;
-  actionSummary?: string;
-}

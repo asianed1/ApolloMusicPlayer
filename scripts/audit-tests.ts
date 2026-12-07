@@ -22,341 +22,11 @@ import {
   PRESET_PODCAST_FEEDS,
   validateSafeMediaUrl,
 } from '../src/services/mediaFeedService';
-import {
-  cleanStutteredTranscript,
-  findPlaylistStartingAtSong,
-  matchTrackByQuery,
-  parseVoiceAlternatives,
-  parseVoiceCommand,
-} from '../src/services/voiceEngine';
-import {
-  PendingConfirmation,
-  SavedPlaylist,
-  Track,
-} from '../src/types/audio';
-
-const TEST_LOCAL_TRACKS: Track[] = [
-  {
-    id: 'test-mozart',
-    title: 'Piano Sonata No. 16 in C Major, K. 545',
-    artist: 'Mozart',
-    album: 'Salzburg Archive',
-    genre: 'Classical',
-    format: 'FLAC',
-    codec: 'FLAC Lossless',
-    sampleRate: 96000,
-    bitDepth: 24,
-    bitrateKbps: 2840,
-    durationSec: 184,
-    sourceType: 'local-file',
-    mediaCategory: 'music',
-  },
-  {
-    id: 'test-hotel-california',
-    title: 'Hotel California',
-    artist: 'Eagles',
-    album: 'Canyon Masters',
-    genre: 'Classic Rock',
-    format: 'ALAC',
-    codec: 'Apple Lossless (ALAC)',
-    sampleRate: 96000,
-    bitDepth: 24,
-    bitrateKbps: 2910,
-    durationSec: 212,
-    sourceType: 'local-file',
-    mediaCategory: 'music',
-  },
-  {
-    id: 'test-taylor',
-    title: 'Cruel Summer',
-    artist: 'Taylor Swift',
-    album: 'Lover',
-    genre: 'Pop',
-    format: 'WAV',
-    codec: 'Uncompressed PCM (WAV)',
-    sampleRate: 48000,
-    bitDepth: 24,
-    bitrateKbps: 2304,
-    durationSec: 178,
-    sourceType: 'local-file',
-    mediaCategory: 'music',
-  },
-  {
-    id: 'test-jazz',
-    title: 'Blue in Green',
-    artist: 'Miles Davis',
-    album: 'Midnight Sessions',
-    genre: 'Jazz',
-    format: 'FLAC',
-    codec: 'FLAC Hi-Res',
-    sampleRate: 192000,
-    bitDepth: 24,
-    bitrateKbps: 5120,
-    durationSec: 205,
-    sourceType: 'local-file',
-    mediaCategory: 'music',
-  },
-  {
-    id: 'test-audiobook',
-    title: 'The Odyssey',
-    artist: 'Homer',
-    album: 'Audiobook Shelf',
-    genre: 'Audiobook',
-    format: 'M4B',
-    codec: 'M4B Chaptered Audiobook (AAC/MP4)',
-    sampleRate: 44100,
-    bitDepth: 16,
-    durationSec: 36000,
-    sourceType: 'local-file',
-    mediaCategory: 'audiobook',
-  },
-  {
-    id: 'test-radio',
-    title: 'Jazz24 Live',
-    artist: 'Live Internet Radio',
-    album: 'Jazz24 Live',
-    genre: 'Jazz',
-    format: 'MP3',
-    codec: 'Live Icecast/HTTP Stream',
-    sampleRate: 44100,
-    bitDepth: 16,
-    durationSec: 0,
-    sourceType: 'radio-stream',
-    mediaCategory: 'radio',
-    streamUrl: 'https://live.example.org/jazz24.mp3',
-    isLiveStream: true,
-  },
-];
-
-const fullLibrary = [...TEST_LOCAL_TRACKS];
 
 function writeAscii(view: DataView, offset: number, text: string) {
   for (let i = 0; i < text.length; i++) {
     view.setUint8(offset + i, text.charCodeAt(i));
   }
-}
-
-function testVoiceCommands() {
-  // 1. NEW PLAYLIST ... THEN ...
-  const p1 = parseVoiceCommand(
-    'NEW PLAYLIST Mozart, THEN Hotel California THEN Taylor Swift',
-    fullLibrary,
-    null
-  );
-  assert.equal(p1.type, 'new_playlist');
-  assert.equal(p1.tracks.length, 3);
-  assert.equal(p1.tracks[0].artist, 'Mozart');
-  assert.equal(p1.tracks[1].title, 'Hotel California');
-  assert.equal(p1.tracks[2].artist, 'Taylor Swift');
-
-  // 2. "and then" phrasing + genre matching
-  const p2 = parseVoiceCommand(
-    'New playlist Classical and then Jazz and then Classic Rock',
-    fullLibrary,
-    null
-  );
-  assert.equal(p2.type, 'new_playlist');
-  assert.equal(p2.tracks.length, 3);
-  assert.equal(p2.tracks[0].genre, 'Classical');
-  assert.equal(p2.tracks[1].genre, 'Jazz');
-  assert.equal(p2.tracks[2].genre, 'Classic Rock');
-
-  // 3. Unlimited songs
-  const twelve = Array.from({ length: 12 }, (_, i) =>
-    i % 2 === 0 ? 'Mozart' : 'Taylor Swift'
-  ).join(' THEN ');
-  const pUnlimited = parseVoiceCommand(`NEW PLAYLIST ${twelve}`, fullLibrary, null);
-  assert.equal(pUnlimited.type, 'new_playlist');
-  assert.equal(pUnlimited.queries.length, 12);
-  assert.equal(pUnlimited.tracks.length, 12);
-
-  // 4. Empty NEW PLAYLIST
-  const pEmpty = parseVoiceCommand('NEW PLAYLIST', fullLibrary, null);
-  assert.equal(pEmpty.type, 'new_playlist_empty');
-
-  // 5. SAVE PLAYLIST
-  const pSave = parseVoiceCommand('SAVE PLAYLIST', fullLibrary, null);
-  assert.equal(pSave.type, 'save_playlist');
-
-  // 6. PLAY [number] / spoken numbers
-  assert.deepEqual(parseVoiceCommand('PLAY 1', fullLibrary, null), {
-    type: 'play_playlist_number',
-    number: 1,
-  });
-  assert.deepEqual(parseVoiceCommand('PLAY ONE', fullLibrary, null), {
-    type: 'play_playlist_number',
-    number: 1,
-  });
-  assert.deepEqual(parseVoiceCommand('PLAY PLAYLIST NUMBER 3', fullLibrary, null), {
-    type: 'play_playlist_number',
-    number: 3,
-  });
-
-  // 7. PLAY [starting song] PLAYLIST
-  const pStart = parseVoiceCommand(
-    'PLAY the Hotel California PLAYLIST',
-    fullLibrary,
-    null
-  );
-  assert.deepEqual(pStart, {
-    type: 'play_starting_song_playlist',
-    songQuery: 'hotel california',
-  });
-
-  const saved: SavedPlaylist[] = [
-    {
-      number: 1,
-      name: 'Road Trip',
-      trackIds: [
-        TEST_LOCAL_TRACKS[0].id,
-        TEST_LOCAL_TRACKS[1].id,
-        TEST_LOCAL_TRACKS[2].id,
-      ],
-      createdAt: 1,
-    },
-  ];
-  const resolvedStart = findPlaylistStartingAtSong(
-    'hotel california',
-    saved,
-    [],
-    fullLibrary
-  );
-  assert.ok(resolvedStart);
-  assert.equal(resolvedStart.source, 'saved');
-  assert.equal(resolvedStart.playlistNumber, 1);
-  assert.equal(resolvedStart.startIndex, 1);
-  assert.equal(resolvedStart.matchedTrack.title, 'Hotel California');
-
-  // 8. ERASE PLAYLIST & YES / NO confirmation gate
-  assert.deepEqual(parseVoiceCommand('ERASE PLAYLIST', fullLibrary, null), {
-    type: 'erase_playlist',
-    number: null,
-  });
-  assert.deepEqual(parseVoiceCommand('ERASE PLAYLIST 2', fullLibrary, null), {
-    type: 'erase_playlist',
-    number: 2,
-  });
-  assert.deepEqual(
-    parseVoiceCommand('ERASE PLAYLIST NUMBER TWO', fullLibrary, null),
-    {
-      type: 'erase_playlist',
-      number: 2,
-    }
-  );
-
-  const pending: PendingConfirmation = {
-    type: 'erase_playlist',
-    playlistNumber: 1,
-    label: 'Playlist 1',
-  };
-  assert.deepEqual(parseVoiceCommand('YES please', fullLibrary, pending), {
-    type: 'confirm_yes',
-  });
-  assert.deepEqual(parseVoiceCommand('NO cancel', fullLibrary, pending), {
-    type: 'confirm_no',
-  });
-  assert.deepEqual(parseVoiceCommand('maybe later', fullLibrary, pending), {
-    type: 'confirm_unclear',
-  });
-
-  // 9. Transport & MIC OFF
-  assert.equal(parseVoiceCommand('NEXT', fullLibrary, null).type, 'transport_next');
-  assert.equal(parseVoiceCommand('REVERSE', fullLibrary, null).type, 'transport_prev');
-  assert.equal(parseVoiceCommand('PAUSE', fullLibrary, null).type, 'transport_pause');
-  assert.equal(parseVoiceCommand('TURN MIC OFF', fullLibrary, null).type, 'mic_off');
-
-  // 10. Spoken audiobook, podcast, and radio commands
-  assert.deepEqual(parseVoiceCommand('SKIP FORWARD 30', fullLibrary, null), {
-    type: 'skip_seconds',
-    deltaSec: 30,
-  });
-  assert.deepEqual(parseVoiceCommand('REWIND 15', fullLibrary, null), {
-    type: 'skip_seconds',
-    deltaSec: -15,
-  });
-  assert.deepEqual(parseVoiceCommand('SPEED 1.5', fullLibrary, null), {
-    type: 'set_speed',
-    speed: 1.5,
-  });
-  assert.deepEqual(parseVoiceCommand('NORMAL SPEED', fullLibrary, null), {
-    type: 'set_speed',
-    speed: 1.0,
-  });
-  assert.deepEqual(parseVoiceCommand('SLEEP TIMER 30', fullLibrary, null), {
-    type: 'set_sleep_timer',
-    option: '30m',
-  });
-  assert.deepEqual(parseVoiceCommand('SLEEP OFF', fullLibrary, null), {
-    type: 'set_sleep_timer',
-    option: 'off',
-  });
-  assert.deepEqual(parseVoiceCommand('BOOKMARK', fullLibrary, null), {
-    type: 'add_bookmark',
-  });
-
-  const bookPlay = parseVoiceCommand('PLAY audiobook The Odyssey', fullLibrary, null);
-  assert.equal(bookPlay.type, 'transport_play');
-  if (bookPlay.type === 'transport_play' && bookPlay.query) {
-    assert.equal(matchTrackByQuery(bookPlay.query, fullLibrary)?.id, 'test-audiobook');
-  }
-
-  const radioMatch = matchTrackByQuery('radio Jazz24', fullLibrary);
-  assert.equal(radioMatch?.id, 'test-radio');
-
-  // 11. Stutter & speech-impediment normalization + fuzzy library matching
-  assert.equal(
-    cleanStutteredTranscript('uh n-n-new p-p-play list'),
-    'new playlist'
-  );
-  assert.equal(
-    cleanStutteredTranscript('um save save play list'),
-    'save playlist'
-  );
-
-  const stutterPlaylist = parseVoiceCommand(
-    'uh n-n-new play list Cruel Summa den Hotell Calfornia zen Blue n Grin',
-    fullLibrary,
-    null
-  );
-  assert.equal(stutterPlaylist.type, 'new_playlist');
-  assert.equal(stutterPlaylist.tracks.length, 3);
-  assert.equal(stutterPlaylist.tracks[0].title, 'Cruel Summer');
-  assert.equal(stutterPlaylist.tracks[1].title, 'Hotel California');
-  assert.equal(stutterPlaylist.tracks[2].title, 'Blue in Green');
-
-  assert.equal(
-    parseVoiceCommand('noo play list Blue in Green', fullLibrary, null).type,
-    'new_playlist'
-  );
-  assert.equal(
-    parseVoiceCommand('safe play list', fullLibrary, null).type,
-    'save_playlist'
-  );
-  assert.deepEqual(
-    parseVoiceCommand('a race play list 1', fullLibrary, null),
-    { type: 'erase_playlist', number: 1 }
-  );
-
-  const fuzzyDirect = matchTrackByQuery('Crewel Suma', fullLibrary);
-  assert.ok(fuzzyDirect);
-  assert.equal(fuzzyDirect.title, 'Cruel Summer');
-
-  const altPick = parseVoiceAlternatives(
-    ['zzz unrecognized noise', 'NEW PLAYLIST Blue in Green THEN Hotel California'],
-    fullLibrary,
-    null
-  );
-  assert.equal(altPick.action.type, 'new_playlist');
-  assert.equal(altPick.action.tracks.length, 2);
-
-  // Stuttered spoken-media commands
-  assert.deepEqual(parseVoiceCommand('uh b-b-bookmark', fullLibrary, null), {
-    type: 'add_bookmark',
-  });
-  assert.deepEqual(parseVoiceCommand('um r-r-rewind 15', fullLibrary, null), {
-    type: 'skip_seconds',
-    deltaSec: -15,
-  });
 }
 
 function testCodecHeadersExtensionsAndChapters() {
@@ -433,7 +103,7 @@ function testCodecHeadersExtensionsAndChapters() {
   writeAscii(mv, p + 9, ch1Title);
   p += 9 + ch1Title.length;
 
-  // Chapter 2 at 600s -> 600 * 10,000,000 = 6,000,000,000 (0x01_65A0BC00)
+  // Chapter 2 at 600s -> 600 * 10,000,000 = 6,000,000,000
   const ch2Ticks = 6000000000;
   mv.setUint32(p, Math.floor(ch2Ticks / 4294967296), false);
   mv.setUint32(p + 4, ch2Ticks >>> 0, false);
@@ -451,7 +121,7 @@ function testCodecHeadersExtensionsAndChapters() {
   // Construct synthetic ID3v2.3 tag with CHAP frame
   const subTitle = 'Part I';
   const subFrameSize = 1 + subTitle.length;
-  const chapPayloadSize = 4 + 16 + 10 + subFrameSize; // "ch1\0" + timestamps/offsets + TIT2 sub-frame
+  const chapPayloadSize = 4 + 16 + 10 + subFrameSize;
   const tagSize = 10 + chapPayloadSize;
   const id3Buf = new ArrayBuffer(10 + tagSize);
   const iv = new DataView(id3Buf);
@@ -541,7 +211,7 @@ function testHardwarePriorityRouting() {
   assert.equal(resolveActiveOutputRoute(reordered).id, 'usb_c');
 }
 
-function testAssetsAndNoAndroidAutoConfig() {
+function testAndroidAutoComplianceAndCleanSpeechRemoval() {
   assert.equal(
     BUILTIN_TRACKS.length,
     0,
@@ -555,6 +225,11 @@ function testAssetsAndNoAndroidAutoConfig() {
   assert.equal(capConfig.appId, 'com.apollo.musicplayer');
   assert.equal(capConfig.appName, 'ApolloMusicPlayer');
   assert.equal(capConfig.webDir, 'dist');
+
+  const metadata = JSON.parse(
+    fs.readFileSync(path.join(root, 'metadata.json'), 'utf8')
+  );
+  assert.deepEqual(metadata.requestFramePermissions, [], 'No microphone permission in metadata.json');
 
   const yml = fs.readFileSync(
     path.join(root, '.github/workflows/android-build.yml'),
@@ -579,35 +254,36 @@ function testAssetsAndNoAndroidAutoConfig() {
     }
   }
 
+  // Assert internal speech engine & stutter logic completely removed
+  assert.ok(!fs.existsSync(path.join(root, 'src/services/voiceEngine.ts')), 'voiceEngine.ts must be deleted');
+  assert.ok(!fs.existsSync(path.join(root, 'src/components/VoiceConsole.tsx')), 'VoiceConsole.tsx must be deleted');
+  assert.ok(!fs.existsSync(path.join(root, 'src/components/SpotifyPresetPlayer.tsx')), 'SpotifyPresetPlayer.tsx must be removed');
+
+  // Assert Android Auto files & native service configuration are present
+  assert.ok(fs.existsSync(path.join(root, 'src/services/androidAutoBridge.ts')), 'androidAutoBridge.ts is required');
+  assert.ok(fs.existsSync(path.join(root, 'src/components/AndroidAutoGuidePanel.tsx')), 'AndroidAutoGuidePanel.tsx is required');
+
   const configureScript = fs.readFileSync(
     path.join(root, 'scripts/configure-android.mjs'),
     'utf8'
   );
-  assert.ok(
-    !configureScript.includes('com.google.android.gms.car.application') &&
-      !configureScript.includes('automotive_app_desc') &&
-      !configureScript.includes('ApolloAuto') &&
-      !configureScript.includes('MediaBrowserService'),
-    'configure-android.mjs must contain zero Android Auto services or car manifest metadata'
-  );
-  assert.ok(
-    !fs.existsSync(path.join(root, 'src/services/androidAutoBridge.ts')),
-    'androidAutoBridge.ts must be removed'
-  );
-  assert.ok(
-    !/spotify/i.test(configureScript),
-    'configure-android.mjs must not contain any Spotify references'
-  );
-  assert.ok(
-    !fs.existsSync(path.join(root, 'src/components/SpotifyPresetPlayer.tsx')),
-    'SpotifyPresetPlayer.tsx must be removed'
-  );
+  assert.ok(configureScript.includes('com.google.android.gms.car.application'), 'Missing car.application metadata');
+  assert.ok(configureScript.includes('automotive_app_desc'), 'Missing automotive_app_desc.xml');
+  assert.ok(configureScript.includes('ApolloAutoMediaService'), 'Missing MediaBrowserServiceCompat service');
+  assert.ok(configureScript.includes('ApolloAutoPlugin'), 'Missing Capacitor ApolloAuto plugin');
+  assert.ok(configureScript.includes('ApolloAutoStore'), 'Missing ApolloAutoStore');
+  assert.ok(configureScript.includes('FOREGROUND_SERVICE_MEDIA_PLAYBACK'), 'Missing Android 14+ foreground media permission');
+  assert.ok(configureScript.includes('androidx.media:media:1.7.0'), 'Missing androidx.media dependency');
+  assert.ok(configureScript.includes('MediaButtonReceiver'), 'Missing MediaButtonReceiver');
+  assert.ok(configureScript.includes('onPlayFromSearch'), 'Missing Google Assistant onPlayFromSearch handler');
+  assert.ok(configureScript.includes('ic_auto_rew_15.xml'), 'Missing vector custom action icon');
+  assert.ok(!configureScript.includes('new_playlist') && !configureScript.includes('stutter'), 'Internal speech references absent');
+  assert.ok(!/spotify/i.test(configureScript), 'configure-android.mjs must not contain any Spotify references');
 }
 
-testVoiceCommands();
 testCodecHeadersExtensionsAndChapters();
 testPodcastRssAndUrlSafety();
 testHardwarePriorityRouting();
-testAssetsAndNoAndroidAutoConfig();
+testAndroidAutoComplianceAndCleanSpeechRemoval();
 
 console.log('ALL APOLLO AUDIT TESTS PASSED SUCCESSFULLY.');

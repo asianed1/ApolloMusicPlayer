@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  Car,
   ChevronDown,
   ChevronUp,
   Disc3,
   Gauge,
   Headphones,
   ListMusic,
-  Mic,
-  MicOff,
   Moon,
   Pause,
   Play,
@@ -23,11 +22,19 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react';
+import { AndroidAutoGuidePanel } from './components/AndroidAutoGuidePanel';
 import { HardwareRoutingPanel } from './components/HardwareRoutingPanel';
 import { LibraryAndPlaylists } from './components/LibraryAndPlaylists';
 import { SpectrumVisualizer } from './components/SpectrumVisualizer';
-import { VoiceConsole } from './components/VoiceConsole';
 import { BUILTIN_TRACKS, DEFAULT_OUTPUT_ROUTES } from './data/library';
+import {
+  deleteNativeTrackFromAndroidAuto,
+  getNativeSyncedTrackIds,
+  getResumePositionsFromAndroidAuto,
+  subscribeAndroidAutoStatus,
+  syncCatalogToAndroidAuto,
+  syncTrackBlobToAndroidAuto,
+} from './services/androidAutoBridge';
 import { audioEngine, EQ_PRESETS, EqBands } from './services/audioEngine';
 import { inspectAndImportAudioFile } from './services/codecEngine';
 import {
@@ -59,65 +66,24 @@ import {
   subscribeBatteryStatus,
 } from './services/hardwareService';
 import {
-  findPlaylistStartingAtSong,
-  matchTrackByQuery,
-  parseVoiceAlternatives,
-  parseVoiceCommand,
-  residentTts,
-} from './services/voiceEngine';
-import {
   BatteryState,
   Bookmark,
   MediaCategory,
   OutputDeviceType,
   OutputRoute,
-  PendingConfirmation,
   PodcastSubscription,
   PowerMode,
   SavedPlaylist,
   SleepTimerOption,
   Track,
-  VoiceLogEntry,
 } from './types/audio';
 
 type NavTab = 'player' | 'library' | 'playlists' | 'audio';
 
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
-interface BrowserSpeechRecognition extends EventTarget {
-  continuous: boolean;
-  interimResults: boolean;
-  maxAlternatives: number;
-  lang: string;
-  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-interface SpeechRecognitionAlternative {
-  transcript: string;
-  confidence?: number;
-}
-
-interface SpeechRecognitionResultItem {
-  isFinal: boolean;
-  length: number;
-  [altIndex: number]: SpeechRecognitionAlternative | undefined;
-}
-
-interface SpeechRecognitionResultEvent {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultItem;
-  };
-}
-
 const STORAGE_PLAYLISTS_KEY = 'apollo_saved_playlists_v1';
 const STORAGE_QUEUE_KEY = 'apollo_active_queue_v1';
-const VOICE_PAUSE_BUFFER_MS = 1400;
 
 function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -210,24 +176,10 @@ export default function App() {
   const [bookmarks, setBookmarks] = useState<Bookmark[]>(() => loadBookmarks());
   const [sleepTimer, setSleepTimer] = useState<SleepTimerOption>('off');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
-
-  // Mic Gate & Voice NLP / Resident TTS
-  const [isMicActive, setIsMicActive] = useState(false);
-  const [interimTranscript, setInterimTranscript] = useState('');
-  const [pendingConfirmation, setPendingConfirmation] =
-    useState<PendingConfirmation | null>(null);
-  const [ttsEnabled, setTtsEnabled] = useState(true);
-  const [localVoices, setLocalVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [selectedVoiceUri, setSelectedVoiceUri] = useState<string | null>(null);
-  const [voiceLogs, setVoiceLogs] = useState<VoiceLogEntry[]>([
-    {
-      id: 'init-1',
-      timestamp: Date.now(),
-      speaker: 'apollo',
-      text: 'Apollo Edge Voice Engine ready. Toggle Mic On to issue commands.',
-    },
-  ]);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Android Auto connection status
+  const [isAndroidAutoConnected, setIsAndroidAutoConnected] = useState(false);
 
   // Hardware Output Routing & Power Governance
   const [routes, setRoutes] = useState<OutputRoute[]>(DEFAULT_OUTPUT_ROUTES);
@@ -241,15 +193,8 @@ export default function App() {
   const [powerMode, setPowerMode] = useState<PowerMode>('auto');
   const [eq, setEq] = useState<EqBands>({ bass: 0, mid: 0, treble: 0 });
 
-  // Refs for async callbacks & mic gate state
-  const pendingResumeRef = useRef(false);
-  const pendingTrackRef = useRef<Track | null>(null);
+  // Refs for async callbacks
   const currentTimeRef = useRef(0);
-  const isMicActiveRef = useRef(false);
-  const isTtsSpeakingRef = useRef(false);
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const utteranceBufferRef = useRef<string[][]>([]);
-  const utteranceTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeQueueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(0);
@@ -273,15 +218,6 @@ export default function App() {
     return battery.charging || battery.level >= 20;
   }, [powerMode, battery]);
 
-  const speechSupported = useMemo(() => {
-    if (typeof window === 'undefined') return false;
-    const w = window as unknown as {
-      SpeechRecognition?: unknown;
-      webkitSpeechRecognition?: unknown;
-    };
-    return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
-  }, []);
-
   useEffect(() => {
     activeQueueRef.current = activeQueue;
     currentIndexRef.current = currentTrackIndex;
@@ -290,10 +226,6 @@ export default function App() {
   useEffect(() => {
     currentTimeRef.current = currentTimeSec;
   }, [currentTimeSec]);
-
-  useEffect(() => {
-    isMicActiveRef.current = isMicActive;
-  }, [isMicActive]);
 
   useEffect(() => {
     sleepTimerRef.current = sleepTimer;
@@ -322,10 +254,11 @@ export default function App() {
     saveRadioStations(radioStations);
   }, [radioStations]);
 
-  // Hydrate persisted imported local tracks from IndexedDB on startup
+  // Hydrate persisted imported local tracks from IndexedDB on startup & sync missing files to Android Auto
   useEffect(() => {
     let active = true;
-    void loadLocalTrackEntriesFromDb().then((entries) => {
+    void (async () => {
+      const entries = await loadLocalTrackEntriesFromDb();
       if (!active || entries.length === 0) return;
       const storedTracks = entries.map((e) => e.track);
       setLocalTracks((prev) => {
@@ -333,11 +266,74 @@ export default function App() {
         const fresh = storedTracks.filter((t) => !existingIds.has(t.id));
         return fresh.length > 0 ? [...prev, ...fresh] : prev;
       });
-    });
+
+      const syncedIds = await getNativeSyncedTrackIds();
+      for (const entry of entries) {
+        if (!active) break;
+        if (!syncedIds.has(entry.track.id)) {
+          await syncTrackBlobToAndroidAuto(entry.track, entry.fileBlob);
+        }
+      }
+    })();
     return () => {
       active = false;
     };
   }, []);
+
+  // Subscribe to Android Auto connection & pull updated resume positions when returning from car
+  useEffect(() => {
+    let cleanup = () => {};
+    void subscribeAndroidAutoStatus((connected) => {
+      setIsAndroidAutoConnected(connected);
+    }).then((fn) => {
+      cleanup = fn;
+    });
+
+    const syncFromCarResume = () => {
+      if (document.visibilityState !== 'visible') return;
+      void getResumePositionsFromAndroidAuto().then((nativePos) => {
+        if (!nativePos) return;
+        setResumePositions((prev) => {
+          const merged = { ...prev };
+          let changed = false;
+          for (const [id, sec] of Object.entries(nativePos)) {
+            if (typeof sec === 'number' && sec > 0 && merged[id] !== sec) {
+              merged[id] = sec;
+              changed = true;
+            }
+          }
+          return changed ? merged : prev;
+        });
+      });
+    };
+
+    document.addEventListener('visibilitychange', syncFromCarResume);
+    return () => {
+      cleanup();
+      document.removeEventListener('visibilitychange', syncFromCarResume);
+    };
+  }, []);
+
+  // Sync full catalog to native Android Auto MediaBrowserServiceCompat
+  useEffect(() => {
+    void syncCatalogToAndroidAuto({
+      localTracks,
+      savedPlaylists,
+      queueIds,
+      podcastSubscriptions,
+      radioStations,
+      resumePositions,
+      playbackSpeed,
+    });
+  }, [
+    localTracks,
+    savedPlaylists,
+    queueIds,
+    podcastSubscriptions,
+    radioStations,
+    resumePositions,
+    playbackSpeed,
+  ]);
 
   // Seed official NPR & BBC preset podcasts once on first launch
   useEffect(() => {
@@ -362,7 +358,7 @@ export default function App() {
           );
         })
         .catch(() => {
-          // Silently skip in browser preview if remote feed blocks CORS; remains 1-tap preset in Podcasts & Radio
+          // Silently skip if feed fails offline; remains 1-tap preset in Podcasts & Radio
         });
     }
     return () => {
@@ -388,19 +384,6 @@ export default function App() {
     }
   }, [queueIds]);
 
-  // Load resident SpeechSynthesis voices
-  useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const loadVoices = () => {
-      setLocalVoices(residentTts.getLocalVoices());
-    };
-    loadVoices();
-    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
-    return () => {
-      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
-    };
-  }, []);
-
   // Battery monitor
   useEffect(() => {
     let cleanup = () => {};
@@ -425,60 +408,6 @@ export default function App() {
   useEffect(() => {
     void audioEngine.setOutputSinkId(activeRoute.sinkId);
   }, [activeRoute]);
-
-  const appendVoiceLog = useCallback(
-    (speaker: 'user' | 'apollo', text: string) => {
-      setVoiceLogs((prev) => [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: Date.now(),
-          speaker,
-          text,
-        },
-        ...prev.slice(0, 29),
-      ]);
-    },
-    []
-  );
-
-  const speakApollo = useCallback(
-    (message: string) => {
-      appendVoiceLog('apollo', message);
-      setStatusNotice(message);
-
-      if (!ttsEnabled) return;
-      isTtsSpeakingRef.current = true;
-      if (recognitionRef.current && isMicActiveRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
-
-      residentTts.speak(
-        message,
-        () => {
-          isTtsSpeakingRef.current = true;
-        },
-        () => {
-          isTtsSpeakingRef.current = false;
-          if (isMicActiveRef.current && recognitionRef.current) {
-            window.setTimeout(() => {
-              if (isMicActiveRef.current && recognitionRef.current && !isTtsSpeakingRef.current) {
-                try {
-                  recognitionRef.current.start();
-                } catch {
-                  // ignore restart race
-                }
-              }
-            }, 120);
-          }
-        }
-      );
-    },
-    [appendVoiceLog, ttsEnabled]
-  );
 
   // Track advancement on natural end + continuous auto-resume saving for spoken media
   const lastSavedBucketRef = useRef(-1);
@@ -532,13 +461,8 @@ export default function App() {
           setCurrentTrackIndex(nextIdx);
           setCurrentTimeSec(nextStart);
           audioEngine.loadTrack(nextTrack, nextStart);
-          if (!isMicActiveRef.current) {
-            audioEngine.play(nextTrack, nextStart);
-            setIsPlaying(true);
-          } else {
-            pendingResumeRef.current = true;
-            setIsPlaying(false);
-          }
+          audioEngine.play(nextTrack, nextStart);
+          setIsPlaying(true);
         } else {
           setIsPlaying(false);
           setCurrentTimeSec(0);
@@ -584,7 +508,6 @@ export default function App() {
   useEffect(() => {
     if (!initialLoadedRef.current && currentTrack) {
       initialLoadedRef.current = true;
-      pendingTrackRef.current = currentTrack;
       const startAt = shouldAutoResumeTrack(currentTrack)
         ? resumePositionsRef.current[currentTrack.id] ?? 0
         : 0;
@@ -604,9 +527,11 @@ export default function App() {
     pause: () => {},
     next: () => {},
     prev: () => {},
+    seekForward: () => {},
+    seekBackward: () => {},
   });
 
-  // Sync Android MediaSession lock-screen & Bluetooth headset metadata + controls
+  // Sync Android MediaSession lock-screen, Bluetooth headset & Google Assistant transport handlers
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
@@ -621,6 +546,12 @@ export default function App() {
       );
       navigator.mediaSession.setActionHandler('previoustrack', () =>
         mediaSessionActionsRef.current.prev()
+      );
+      navigator.mediaSession.setActionHandler('seekforward', () =>
+        mediaSessionActionsRef.current.seekForward()
+      );
+      navigator.mediaSession.setActionHandler('seekbackward', () =>
+        mediaSessionActionsRef.current.seekBackward()
       );
     } catch {
       // ignore unsupported MediaSession action handlers
@@ -639,90 +570,11 @@ export default function App() {
           ? [{ src: currentTrack.coverUrl, sizes: '512x512', type: 'image/jpeg' }]
           : [],
       });
-      navigator.mediaSession.playbackState =
-        isPlaying && !isMicActive ? 'playing' : 'paused';
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
       // ignore if MediaMetadata unsupported
     }
-  }, [currentTrack, isPlaying, isMicActive]);
-
-  const clearUtteranceBuffer = useCallback(() => {
-    if (utteranceTimerRef.current !== null) {
-      window.clearTimeout(utteranceTimerRef.current);
-      utteranceTimerRef.current = null;
-    }
-    utteranceBufferRef.current = [];
-  }, []);
-
-  const stopRecognition = useCallback(() => {
-    clearUtteranceBuffer();
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null;
-    }
-    setInterimTranscript('');
-  }, [clearUtteranceBuffer]);
-
-  const executeEraseConfirmed = useCallback(
-    (confirmed: boolean, overrideTarget?: PendingConfirmation | null) => {
-      const target = overrideTarget ?? pendingConfirmation;
-      if (!target) return;
-
-      if (!confirmed) {
-        setPendingConfirmation(null);
-        speakApollo('Command rescinded.');
-        return;
-      }
-
-      if (target.playlistNumber !== null) {
-        setSavedPlaylists((prev) =>
-          prev.filter((p) => p.number !== target.playlistNumber)
-        );
-        if (activeSavedPlaylistNumber === target.playlistNumber) {
-          setActiveSavedPlaylistNumber(null);
-          setQueueIds([]);
-          setCurrentTrackIndex(0);
-          setCurrentTimeSec(0);
-          audioEngine.pause();
-          setIsPlaying(false);
-          pendingResumeRef.current = false;
-        }
-        setPendingConfirmation(null);
-        speakApollo(`Playlist ${target.playlistNumber} erased.`);
-      } else {
-        // Erasing active scratch playlist
-        setQueueIds([]);
-        setCurrentTrackIndex(0);
-        setCurrentTimeSec(0);
-        setActiveSavedPlaylistNumber(null);
-        audioEngine.pause();
-        setIsPlaying(false);
-        pendingResumeRef.current = false;
-        setPendingConfirmation(null);
-        speakApollo('Playlist erased.');
-      }
-    },
-    [pendingConfirmation, activeSavedPlaylistNumber, speakApollo]
-  );
-
-  const deactivateMic = useCallback(() => {
-    stopRecognition();
-    isMicActiveRef.current = false;
-    isTtsSpeakingRef.current = false;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {
-        // ignore
-      }
-    }
-    setIsMicActive(false);
-  }, [stopRecognition]);
+  }, [currentTrack, isPlaying]);
 
   const saveCurrentResumeCheckpoint = useCallback(() => {
     const cur = activeQueueRef.current[currentIndexRef.current];
@@ -766,573 +618,15 @@ export default function App() {
     [currentTrack]
   );
 
-  const playTrackImmediately = useCallback(
-    (track: Track, explicitStartSec?: number, notice?: string) => {
-      saveCurrentResumeCheckpoint();
-      deactivateMic();
-      const startAtSec =
-        typeof explicitStartSec === 'number'
-          ? explicitStartSec
-          : shouldAutoResumeTrack(track)
-            ? resumePositionsRef.current[track.id] ?? 0
-            : 0;
-      pendingTrackRef.current = track;
-      pendingResumeRef.current = false;
-      setCurrentTimeSec(startAtSec);
-      audioEngine.ensureContext();
-      audioEngine.loadTrack(track, startAtSec);
-      audioEngine.play(track, startAtSec);
-      setIsPlaying(true);
-      if (notice) {
-        appendVoiceLog('apollo', notice);
-        setStatusNotice(notice);
-      }
-    },
-    [deactivateMic, appendVoiceLog, saveCurrentResumeCheckpoint]
-  );
-
-  const toggleMicOffAndResumeIfPending = useCallback(() => {
-    deactivateMic();
-
-    const targetTrack = pendingTrackRef.current ?? currentTrack;
-    if (pendingResumeRef.current && targetTrack) {
-      const startAt =
-        targetTrack.id === currentTrack?.id ? currentTimeRef.current : 0;
-      audioEngine.ensureContext();
-      audioEngine.play(targetTrack, startAt);
-      setIsPlaying(true);
-      pendingResumeRef.current = false;
-      setStatusNotice(`Playing: ${targetTrack.title}`);
-    } else {
-      setStatusNotice('Mic off.');
-    }
-  }, [deactivateMic, currentTrack]);
-
-  const handleVoiceCommandAlternatives = useCallback(
-    (alternatives: string[]) => {
-      const cleanedAlts = alternatives.map((a) => a.trim()).filter(Boolean);
-      if (cleanedAlts.length === 0) return;
-
-      const { action, matchedTranscript } = parseVoiceAlternatives(
-        cleanedAlts,
-        fullLibrary,
-        pendingConfirmation
-      );
-
-      appendVoiceLog('user', matchedTranscript || cleanedAlts[0]);
-
-      switch (action.type) {
-        case 'confirm_yes':
-          executeEraseConfirmed(true);
-          return;
-
-        case 'confirm_no':
-          executeEraseConfirmed(false);
-          return;
-
-        case 'confirm_unclear':
-          speakApollo('Please say yes or no. Are you sure?');
-          return;
-
-        case 'mic_off':
-          toggleMicOffAndResumeIfPending();
-          return;
-
-        case 'new_playlist_empty':
-          setQueueIds([]);
-          setCurrentTrackIndex(0);
-          setCurrentTimeSec(0);
-          setActiveSavedPlaylistNumber(null);
-          audioEngine.pause();
-          setIsPlaying(false);
-          pendingResumeRef.current = false;
-          speakApollo('Started a new empty playlist from scratch.');
-          return;
-
-        case 'new_playlist': {
-          if (action.tracks.length === 0) {
-            speakApollo(
-              `Could not match any songs in your device library for ${action.queries.join(', ')}.`
-            );
-            return;
-          }
-          const musicTracks = action.tracks.filter(
-            (t) =>
-              t.sourceType !== 'radio-stream' &&
-              (t.mediaCategory ?? 'music') === 'music'
-          );
-          const chosen = musicTracks.length > 0 ? musicTracks : action.tracks;
-          const newIds = chosen.map((t) => t.id);
-          setQueueIds(newIds);
-          setCurrentTrackIndex(0);
-          setActiveSavedPlaylistNumber(null);
-
-          const missNote =
-            action.unmatched.length > 0
-              ? ` Skipped unmatched: ${action.unmatched.join(', ')}.`
-              : '';
-          playTrackImmediately(
-            chosen[0],
-            0,
-            `Playing new playlist (${chosen.length} tracks) starting with ${chosen[0].title}.${missNote}`
-          );
-          return;
-        }
-
-        case 'save_playlist': {
-          if (activeQueue.length === 0) {
-            speakApollo('No tracks in the active playlist to save.');
-            return;
-          }
-          const nextNum =
-            savedPlaylists.length === 0
-              ? 1
-              : Math.max(...savedPlaylists.map((p) => p.number)) + 1;
-          const firstTitle = activeQueue[0]?.title ?? 'Custom';
-          const newSaved: SavedPlaylist = {
-            number: nextNum,
-            name:
-              activeQueue.length === 1
-                ? firstTitle
-                : `${firstTitle} + ${activeQueue.length - 1} more`,
-            trackIds: activeQueue.map((t) => t.id),
-            createdAt: Date.now(),
-          };
-          setSavedPlaylists((prev) => [...prev, newSaved]);
-          setActiveSavedPlaylistNumber(nextNum);
-          speakApollo(`Saved as Playlist ${nextNum}.`);
-          return;
-        }
-
-        case 'play_playlist_number': {
-          const found = savedPlaylists.find((p) => p.number === action.number);
-          if (!found) {
-            speakApollo(`Playlist ${action.number} does not exist.`);
-            return;
-          }
-          const resolved = found.trackIds
-            .map((id) => fullLibrary.find((t) => t.id === id))
-            .filter((t): t is Track => Boolean(t));
-          if (resolved.length === 0) {
-            speakApollo(`Playlist ${action.number} has no playable tracks.`);
-            return;
-          }
-          setQueueIds(resolved.map((t) => t.id));
-          setCurrentTrackIndex(0);
-          setCurrentTimeSec(0);
-          setActiveSavedPlaylistNumber(found.number);
-          playTrackImmediately(
-            resolved[0],
-            0,
-            `Playing Playlist ${found.number}: ${resolved[0].title}.`
-          );
-          return;
-        }
-
-        case 'play_starting_song_playlist': {
-          const match = findPlaylistStartingAtSong(
-            action.songQuery,
-            savedPlaylists,
-            activeQueue,
-            fullLibrary
-          );
-          if (!match) {
-            speakApollo(`Could not find ${action.songQuery} in any playlist.`);
-            return;
-          }
-          setQueueIds(match.tracks.map((t) => t.id));
-          setCurrentTrackIndex(match.startIndex);
-          setCurrentTimeSec(0);
-          setActiveSavedPlaylistNumber(match.playlistNumber ?? null);
-          const plLabel = match.playlistNumber
-            ? `Playlist ${match.playlistNumber}`
-            : 'playlist';
-          playTrackImmediately(
-            match.matchedTrack,
-            0,
-            `Playing ${plLabel} starting at ${match.matchedTrack.title}.`
-          );
-          return;
-        }
-
-        case 'erase_playlist': {
-          if (action.number !== null) {
-            const target = savedPlaylists.find((p) => p.number === action.number);
-            if (!target) {
-              speakApollo(`Playlist ${action.number} was not found.`);
-              return;
-            }
-            setPendingConfirmation({
-              type: 'erase_playlist',
-              playlistNumber: target.number,
-              label: `Playlist ${target.number}`,
-            });
-            speakApollo('Are you sure?');
-            return;
-          }
-
-          if (activeSavedPlaylistNumber !== null) {
-            setPendingConfirmation({
-              type: 'erase_playlist',
-              playlistNumber: activeSavedPlaylistNumber,
-              label: `Playlist ${activeSavedPlaylistNumber}`,
-            });
-            speakApollo('Are you sure?');
-            return;
-          }
-
-          if (activeQueue.length > 0) {
-            setPendingConfirmation({
-              type: 'erase_playlist',
-              playlistNumber: null,
-              label: 'current playlist',
-            });
-            speakApollo('Are you sure?');
-            return;
-          }
-
-          speakApollo('No active playlist to erase.');
-          return;
-        }
-
-        case 'transport_play': {
-          if (action.query) {
-            const track = matchTrackByQuery(action.query, fullLibrary);
-            if (!track) {
-              speakApollo(`Could not find ${action.query} in your library.`);
-              return;
-            }
-            const resumeAt = shouldAutoResumeTrack(track)
-              ? resumePositionsRef.current[track.id] ?? 0
-              : 0;
-            setQueueIds([track.id]);
-            setCurrentTrackIndex(0);
-            setActiveSavedPlaylistNumber(null);
-            playTrackImmediately(
-              track,
-              resumeAt,
-              resumeAt > 5
-                ? `Resuming ${track.title} at ${formatTime(resumeAt)}.`
-                : `Playing ${track.title}.`
-            );
-            return;
-          }
-          if (currentTrack) {
-            playTrackImmediately(
-              currentTrack,
-              currentTimeRef.current,
-              `Playing ${currentTrack.title}.`
-            );
-          }
-          return;
-        }
-
-        case 'transport_pause':
-          saveCurrentResumeCheckpoint();
-          pendingResumeRef.current = false;
-          audioEngine.pause();
-          setIsPlaying(false);
-          speakApollo('Playback paused.');
-          return;
-
-        case 'transport_next': {
-          if (activeQueue.length === 0) return;
-          const nextIdx = (currentTrackIndex + 1) % activeQueue.length;
-          const nextTrack = activeQueue[nextIdx];
-          setCurrentTrackIndex(nextIdx);
-          playTrackImmediately(nextTrack, undefined, `Playing next track: ${nextTrack.title}.`);
-          return;
-        }
-
-        case 'transport_prev': {
-          if (activeQueue.length === 0) return;
-          const prevIdx =
-            (currentTrackIndex - 1 + activeQueue.length) % activeQueue.length;
-          const prevTrack = activeQueue[prevIdx];
-          setCurrentTrackIndex(prevIdx);
-          playTrackImmediately(prevTrack, undefined, `Playing previous track: ${prevTrack.title}.`);
-          return;
-        }
-
-        case 'skip_seconds': {
-          if (!currentTrack || currentTrack.isLiveStream) {
-            speakApollo('Quick jump is unavailable on live radio streams.');
-            return;
-          }
-          const nextPos = audioEngine.skipBy(action.deltaSec);
-          setCurrentTimeSec(nextPos);
-          const dirLabel = action.deltaSec >= 0 ? 'Skipped forward' : 'Rewound';
-          const msg = `${dirLabel} ${Math.abs(action.deltaSec)} seconds to ${formatTime(nextPos)}.`;
-          appendVoiceLog('apollo', msg);
-          setStatusNotice(msg);
-          return;
-        }
-
-        case 'set_speed': {
-          setPlaybackSpeed(action.speed);
-          const msg = `Playback speed set to ${action.speed}x.`;
-          appendVoiceLog('apollo', msg);
-          setStatusNotice(msg);
-          return;
-        }
-
-        case 'set_sleep_timer': {
-          applySleepTimerOption(action.option);
-          const label =
-            action.option === 'off'
-              ? 'Sleep timer turned off.'
-              : action.option === 'end_of_track'
-                ? 'Sleep timer set for end of track.'
-                : `Sleep timer set for ${action.option.replace('m', ' minutes')}.`;
-          speakApollo(label);
-          return;
-        }
-
-        case 'add_bookmark': {
-          const bm = handleAddBookmarkAtCurrent();
-          if (bm) {
-            speakApollo(`Bookmark saved at ${formatTime(bm.positionSec)}.`);
-          } else {
-            speakApollo('Start an audiobook, podcast, or track to add a bookmark.');
-          }
-          return;
-        }
-
-        case 'unknown':
-        default:
-          speakApollo(
-            'Command not recognized. Try NEW PLAYLIST [Song 1] THEN ..., SKIP FORWARD 30, REWIND 15, SPEED 1.5, BOOKMARK, or SLEEP TIMER 30.'
-          );
-      }
-    },
-    [
-      appendVoiceLog,
-      fullLibrary,
-      pendingConfirmation,
-      executeEraseConfirmed,
-      speakApollo,
-      playTrackImmediately,
-      toggleMicOffAndResumeIfPending,
-      activeQueue,
-      savedPlaylists,
-      activeSavedPlaylistNumber,
-      currentTrack,
-      currentTrackIndex,
-      saveCurrentResumeCheckpoint,
-      applySleepTimerOption,
-      handleAddBookmarkAtCurrent,
-    ]
-  );
-
-  const handleVoiceCommandText = useCallback(
-    (rawText: string) => {
-      handleVoiceCommandAlternatives([rawText]);
-    },
-    [handleVoiceCommandAlternatives]
-  );
-
-  // Keep latest voice handlers & library refs for pause-buffered SpeechRecognition callbacks
-  const voiceAltsHandlerRef = useRef(handleVoiceCommandAlternatives);
-  const fullLibraryRef = useRef(fullLibrary);
-  const pendingConfirmRef = useRef(pendingConfirmation);
-
-  useEffect(() => {
-    voiceAltsHandlerRef.current = handleVoiceCommandAlternatives;
-    fullLibraryRef.current = fullLibrary;
-    pendingConfirmRef.current = pendingConfirmation;
-  }, [handleVoiceCommandAlternatives, fullLibrary, pendingConfirmation]);
-
-  const flushUtteranceBuffer = useCallback(() => {
-    if (utteranceTimerRef.current !== null) {
-      window.clearTimeout(utteranceTimerRef.current);
-      utteranceTimerRef.current = null;
-    }
-    const chunks = utteranceBufferRef.current;
-    utteranceBufferRef.current = [];
-    if (chunks.length === 0) return;
-
-    const combined: string[] = [];
-    if (chunks.length === 1) {
-      combined.push(...chunks[0]);
-    } else {
-      const primary = chunks.map((c) => c[0]).join(' ');
-      combined.push(primary);
-      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-        for (let aIdx = 1; aIdx < chunks[cIdx].length; aIdx++) {
-          const variant = chunks
-            .map((chunk, i) => (i === cIdx ? chunk[aIdx] : chunk[0]))
-            .join(' ');
-          if (!combined.includes(variant)) {
-            combined.push(variant);
-          }
-        }
-      }
-    }
-
-    setInterimTranscript('');
-    voiceAltsHandlerRef.current(combined);
-  }, []);
-
-  const startRecognition = useCallback(() => {
-    const w = window as unknown as {
-      SpeechRecognition?: new () => BrowserSpeechRecognition;
-      webkitSpeechRecognition?: new () => BrowserSpeechRecognition;
-    };
-    const Rec = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!Rec) return;
-
-    stopRecognition();
-    try {
-      const rec = new Rec();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.maxAlternatives = 5;
-      rec.lang = 'en-US';
-
-      rec.onresult = (event) => {
-        if (isTtsSpeakingRef.current) return;
-        let interim = '';
-        let receivedSpeech = false;
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const result = event.results[i];
-          const primaryText = result[0]?.transcript ?? '';
-          if (result.isFinal) {
-            const alts: string[] = [];
-            const altCount = Math.max(1, result.length ?? 1);
-            for (let a = 0; a < altCount; a++) {
-              const t = result[a]?.transcript?.trim();
-              if (t && !alts.includes(t)) alts.push(t);
-            }
-            if (alts.length > 0) {
-              receivedSpeech = true;
-              const wasEmpty = utteranceBufferRef.current.length === 0;
-              utteranceBufferRef.current.push(alts);
-
-              // Fire immediate single-word/short control commands cleanly without 1.4s wait
-              if (wasEmpty) {
-                const quick = parseVoiceCommand(
-                  alts[0],
-                  fullLibraryRef.current,
-                  pendingConfirmRef.current
-                );
-                if (
-                  quick.type === 'mic_off' ||
-                  quick.type === 'confirm_yes' ||
-                  quick.type === 'confirm_no' ||
-                  quick.type === 'transport_pause' ||
-                  quick.type === 'transport_next' ||
-                  quick.type === 'transport_prev' ||
-                  quick.type === 'skip_seconds' ||
-                  quick.type === 'set_speed' ||
-                  quick.type === 'set_sleep_timer' ||
-                  quick.type === 'add_bookmark' ||
-                  quick.type === 'save_playlist'
-                ) {
-                  flushUtteranceBuffer();
-                  return;
-                }
-              }
-            }
-          } else {
-            interim += primaryText;
-            receivedSpeech = true;
-          }
-        }
-
-        const bufferedPrimary = utteranceBufferRef.current
-          .map((c) => c[0])
-          .join(' ');
-        setInterimTranscript([bufferedPrimary, interim.trim()].filter(Boolean).join(' '));
-
-        if (receivedSpeech && utteranceBufferRef.current.length > 0) {
-          if (utteranceTimerRef.current !== null) {
-            window.clearTimeout(utteranceTimerRef.current);
-          }
-          utteranceTimerRef.current = window.setTimeout(() => {
-            flushUtteranceBuffer();
-          }, VOICE_PAUSE_BUFFER_MS);
-        }
-      };
-
-      rec.onerror = (ev) => {
-        if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-          setStatusNotice(
-            'Microphone permission blocked by browser. Enter a command in the input box below.'
-          );
-        }
-      };
-
-      rec.onend = () => {
-        if (utteranceBufferRef.current.length > 0) {
-          flushUtteranceBuffer();
-        }
-        if (isMicActiveRef.current && !isTtsSpeakingRef.current) {
-          try {
-            rec.start();
-          } catch {
-            // ignore
-          }
-        }
-      };
-
-      recognitionRef.current = rec;
-      rec.start();
-    } catch {
-      // Browser blocked or unavailable
-    }
-  }, [stopRecognition, flushUtteranceBuffer]);
-
-  const handleToggleMic = () => {
-    if (!isMicActive) {
-      // Unlock Web AudioContext on user tap so hands-free "MIC OFF" can resume audio later
-      audioEngine.ensureContext();
-      if (isPlaying) {
-        pendingResumeRef.current = true;
-        audioEngine.pause();
-        setIsPlaying(false);
-      }
-      isMicActiveRef.current = true;
-      setIsMicActive(true);
-      setStatusNotice('Mic listening — speak a command (play commands start immediately).');
-
-      // Request Android WebView microphone permission cleanly, then start SpeechRecognition
-      if (navigator.mediaDevices?.getUserMedia) {
-        void navigator.mediaDevices
-          .getUserMedia({ audio: true })
-          .then((stream) => {
-            stream.getTracks().forEach((t) => t.stop());
-            if (isMicActiveRef.current) startRecognition();
-          })
-          .catch(() => {
-            if (isMicActiveRef.current) startRecognition();
-          });
-      } else {
-        startRecognition();
-      }
-    } else {
-      // Turn Mic OFF -> resume playback if pending
-      toggleMicOffAndResumeIfPending();
-    }
-  };
-
-  // Touch Transport Handlers (auto-turns off mic when user starts playback)
+  // Touch Transport Handlers
   const handlePlayPause = () => {
     if (!currentTrack) return;
-    if (isMicActive) {
-      deactivateMic();
-      pendingResumeRef.current = false;
-      audioEngine.play(currentTrack, currentTimeSec);
-      setIsPlaying(true);
-      setStatusNotice(`Playing: ${currentTrack.title}`);
-      return;
-    }
     if (isPlaying) {
       saveCurrentResumeCheckpoint();
       audioEngine.pause();
       setIsPlaying(false);
-      pendingResumeRef.current = false;
     } else {
+      audioEngine.ensureContext();
       audioEngine.play(currentTrack, currentTimeSec);
       setIsPlaying(true);
     }
@@ -1360,11 +654,8 @@ export default function App() {
       : 0;
     setCurrentTrackIndex(nextIdx);
     setCurrentTimeSec(startAt);
-    pendingTrackRef.current = nextTrack;
     audioEngine.loadTrack(nextTrack, startAt);
-    if (isPlaying || isMicActive) {
-      deactivateMic();
-      pendingResumeRef.current = false;
+    if (isPlaying) {
       audioEngine.play(nextTrack, startAt);
       setIsPlaying(true);
     }
@@ -1375,14 +666,6 @@ export default function App() {
     if (currentTimeSec > 4 && !currentTrack?.isLiveStream) {
       audioEngine.seek(0);
       setCurrentTimeSec(0);
-      if (isMicActive) {
-        deactivateMic();
-        pendingResumeRef.current = false;
-        if (currentTrack) {
-          audioEngine.play(currentTrack, 0);
-          setIsPlaying(true);
-        }
-      }
       return;
     }
     saveCurrentResumeCheckpoint();
@@ -1394,11 +677,8 @@ export default function App() {
       : 0;
     setCurrentTrackIndex(prevIdx);
     setCurrentTimeSec(startAt);
-    pendingTrackRef.current = prevTrack;
     audioEngine.loadTrack(prevTrack, startAt);
-    if (isPlaying || isMicActive) {
-      deactivateMic();
-      pendingResumeRef.current = false;
+    if (isPlaying) {
       audioEngine.play(prevTrack, startAt);
       setIsPlaying(true);
     }
@@ -1413,19 +693,20 @@ export default function App() {
     },
     next: handleNextTrack,
     prev: handlePrevTrack,
+    seekForward: () => handleSkipSeconds(30),
+    seekBackward: () => handleSkipSeconds(-15),
   };
 
   const handleSelectTrackFromQueue = (idx: number) => {
     const trk = activeQueue[idx];
     if (!trk) return;
     saveCurrentResumeCheckpoint();
-    deactivateMic();
     const startAt = shouldAutoResumeTrack(trk)
       ? resumePositionsRef.current[trk.id] ?? 0
       : 0;
     setCurrentTrackIndex(idx);
     setCurrentTimeSec(startAt);
-    pendingResumeRef.current = false;
+    audioEngine.ensureContext();
     audioEngine.loadTrack(trk, startAt);
     audioEngine.play(trk, startAt);
     setIsPlaying(true);
@@ -1452,7 +733,6 @@ export default function App() {
 
   const handlePlayLibraryTrack = (track: Track) => {
     saveCurrentResumeCheckpoint();
-    deactivateMic();
     const startAt = shouldAutoResumeTrack(track)
       ? resumePositionsRef.current[track.id] ?? 0
       : 0;
@@ -1460,7 +740,7 @@ export default function App() {
     setCurrentTrackIndex(0);
     setCurrentTimeSec(startAt);
     setActiveSavedPlaylistNumber(null);
-    pendingResumeRef.current = false;
+    audioEngine.ensureContext();
     audioEngine.loadTrack(track, startAt);
     audioEngine.play(track, startAt);
     setIsPlaying(true);
@@ -1494,7 +774,7 @@ export default function App() {
     };
     setSavedPlaylists((prev) => [...prev, saved]);
     setActiveSavedPlaylistNumber(nextNum);
-    speakApollo(`Saved as Playlist ${nextNum}.`);
+    setStatusNotice(`Saved as Playlist #${nextNum}.`);
   };
 
   const handlePlaySavedPlaylist = (playlistNumber: number, startTrackId?: string) => {
@@ -1510,27 +790,39 @@ export default function App() {
       : 0;
     const startTrack = resolved[startIdx];
 
-    deactivateMic();
     setQueueIds(resolved.map((t) => t.id));
     setCurrentTrackIndex(startIdx);
     setCurrentTimeSec(0);
     setActiveSavedPlaylistNumber(playlistNumber);
-    pendingResumeRef.current = false;
+    audioEngine.ensureContext();
     audioEngine.loadTrack(startTrack, 0);
     audioEngine.play(startTrack, 0);
     setIsPlaying(true);
-    setStatusNotice(`Playing Playlist ${playlistNumber}: ${startTrack.title}`);
+    setStatusNotice(`Playing Playlist #${playlistNumber}: ${startTrack.title}`);
     selectNavTab('player');
   };
 
-  const handleRequestErasePlaylist = (playlistNumber: number | null) => {
-    const label =
-      playlistNumber !== null ? `Playlist ${playlistNumber}` : 'current playlist';
-    executeEraseConfirmed(true, {
-      type: 'erase_playlist',
-      playlistNumber,
-      label,
-    });
+  const handleErasePlaylist = (playlistNumber: number | null) => {
+    if (playlistNumber !== null) {
+      setSavedPlaylists((prev) => prev.filter((p) => p.number !== playlistNumber));
+      if (activeSavedPlaylistNumber === playlistNumber) {
+        setActiveSavedPlaylistNumber(null);
+        setQueueIds([]);
+        setCurrentTrackIndex(0);
+        setCurrentTimeSec(0);
+        audioEngine.pause();
+        setIsPlaying(false);
+      }
+      setStatusNotice(`Playlist #${playlistNumber} erased.`);
+    } else {
+      setQueueIds([]);
+      setCurrentTrackIndex(0);
+      setCurrentTimeSec(0);
+      setActiveSavedPlaylistNumber(null);
+      audioEngine.pause();
+      setIsPlaying(false);
+      setStatusNotice('Cleared active playlist queue.');
+    }
   };
 
   const handleImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1542,6 +834,7 @@ export default function App() {
       const file = files[i];
       const trk = await inspectAndImportAudioFile(file, ctx);
       await saveLocalTrackToDb(trk, file);
+      void syncTrackBlobToAndroidAuto(trk, file);
       imported.push(trk);
     }
     setLocalTracks((prev) => [...imported, ...prev]);
@@ -1553,7 +846,7 @@ export default function App() {
       setStatusNotice(
         `Saved ${imported.length} ${imported.length === 1 ? 'item' : 'items'} (${imported
           .map((t) => t.format)
-          .join(', ')}${chapterTotal > 0 ? `, ${chapterTotal} chapters` : ''}) to device library.`
+          .join(', ')}${chapterTotal > 0 ? `, ${chapterTotal} chapters` : ''}) to device & Android Auto library.`
       );
       selectNavTab('library');
     }
@@ -1634,6 +927,7 @@ export default function App() {
 
       setLocalTracks((prev) => prev.filter((t) => t.id !== track.id));
       void deleteLocalTrackFromDb(track.id);
+      void deleteNativeTrackFromAndroidAuto(track.id);
 
       const nextQueueIds = queueIds.filter((id) => id !== track.id);
       setQueueIds(nextQueueIds);
@@ -1641,8 +935,6 @@ export default function App() {
       if (currentTrack?.id === track.id) {
         audioEngine.pause();
         setIsPlaying(false);
-        pendingResumeRef.current = false;
-        pendingTrackRef.current = null;
         setCurrentTimeSec(0);
         const nextIdx = Math.min(
           Math.max(0, currentTrackIndex),
@@ -1654,7 +946,6 @@ export default function App() {
           ? fullLibrary.find((t) => t.id === nextId && t.id !== track.id)
           : undefined;
         if (nextTrack) {
-          pendingTrackRef.current = nextTrack;
           audioEngine.loadTrack(nextTrack, 0);
         }
       } else {
@@ -1708,17 +999,6 @@ export default function App() {
     setRoutes((prev) => reorderRoutePriority(prev, id, dir));
   };
 
-  const handleToggleTts = () => {
-    const next = !ttsEnabled;
-    setTtsEnabled(next);
-    residentTts.setEnabled(next);
-  };
-
-  const handleSelectVoiceUri = (uri: string | null) => {
-    setSelectedVoiceUri(uri);
-    residentTts.setVoiceUri(uri);
-  };
-
   const voiceEqActive =
     eq.bass === EQ_PRESETS.voice_clarity.bands.bass &&
     eq.mid === EQ_PRESETS.voice_clarity.bands.mid &&
@@ -1727,6 +1007,16 @@ export default function App() {
   const currentTrackBookmarks = useMemo(
     () => (currentTrack ? bookmarks.filter((b) => b.trackId === currentTrack.id) : []),
     [bookmarks, currentTrack]
+  );
+
+  const musicCount = useMemo(
+    () => localTracks.filter((t) => (t.mediaCategory ?? 'music') === 'music').length,
+    [localTracks]
+  );
+
+  const audiobookCount = useMemo(
+    () => localTracks.filter((t) => (t.mediaCategory ?? 'music') === 'audiobook').length,
+    [localTracks]
   );
 
   return (
@@ -1768,7 +1058,7 @@ export default function App() {
                 { id: 'player', label: 'Player' },
                 { id: 'library', label: 'Library' },
                 { id: 'playlists', label: 'Playlists' },
-                { id: 'audio', label: 'Audio & Voice' },
+                { id: 'audio', label: 'Audio' },
               ] as const
             ).map((item) => (
               <button
@@ -1816,10 +1106,20 @@ export default function App() {
           </div>
         )}
 
+        {/* Android Auto Connected Banner */}
+        {isAndroidAutoConnected && (
+          <div className="rounded-xl bg-amber-500/12 border border-amber-500/30 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <Car className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Android Auto connected — browse Music, Audiobooks, Podcasts &amp; Radio from your car screen or Google Assistant.</span>
+            </div>
+          </div>
+        )}
+
         {/* PLAYER VIEW */}
         {activeTab === 'player' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left / Center Stage: Now Playing Instrument & Voice Console */}
+            {/* Left / Center Stage: Now Playing Instrument */}
             <div className="lg:col-span-7 space-y-6">
               {/* Now Playing Deck */}
               <section className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6 space-y-5">
@@ -1871,7 +1171,6 @@ export default function App() {
                     <SpectrumVisualizer
                       isPlaying={isPlaying}
                       hiFiActive={hiFiActive}
-                      isMicActive={isMicActive}
                     />
 
                     {/* Seek Scrubber */}
@@ -2162,28 +1461,9 @@ export default function App() {
                   </div>
                 )}
               </section>
-
-              {/* Edge Voice Activation Console */}
-              <div className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
-                <VoiceConsole
-                  isMicActive={isMicActive}
-                  onToggleMic={handleToggleMic}
-                  speechSupported={speechSupported}
-                  interimTranscript={interimTranscript}
-                  voiceLogs={voiceLogs}
-                  pendingConfirmation={pendingConfirmation}
-                  ttsEnabled={ttsEnabled}
-                  onToggleTts={handleToggleTts}
-                  onSubmitVoiceText={handleVoiceCommandText}
-                  onConfirmErase={(yes) => executeEraseConfirmed(yes)}
-                  localVoices={localVoices}
-                  selectedVoiceUri={selectedVoiceUri}
-                  onSelectVoiceUri={handleSelectVoiceUri}
-                />
-              </div>
             </div>
 
-            {/* Right Column: Active Sequence Queue & Quick Output / Saved Summary */}
+            {/* Right Column: Active Sequence Queue & Android Auto Summary */}
             <div className="lg:col-span-5 space-y-6">
               <section className="rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6 space-y-4">
                 <div className="flex items-center justify-between gap-3">
@@ -2191,10 +1471,10 @@ export default function App() {
                     <h2 className="text-base font-semibold text-zinc-100">
                       {activeSavedPlaylistNumber !== null
                         ? `Playlist #${activeSavedPlaylistNumber}`
-                        : 'Active Dynamic Sequence'}
+                        : 'Active Playback Queue'}
                     </h2>
                     <p className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
-                      {activeQueue.length} {activeQueue.length === 1 ? 'song' : 'songs'} in queue
+                      {activeQueue.length} {activeQueue.length === 1 ? 'item' : 'items'} in queue
                     </p>
                   </div>
 
@@ -2210,7 +1490,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleRequestErasePlaylist(activeSavedPlaylistNumber)}
+                      onClick={() => handleErasePlaylist(activeSavedPlaylistNumber)}
                       disabled={activeQueue.length === 0 && activeSavedPlaylistNumber === null}
                       aria-label="Erase current playlist"
                       className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-white/6 hover:bg-rose-500/20 disabled:opacity-40 text-zinc-300 hover:text-rose-300 transition-colors"
@@ -2222,7 +1502,7 @@ export default function App() {
 
                 {activeQueue.length === 0 ? (
                   <div className="py-6 text-sm text-zinc-400 border-t border-white/8">
-                    Queue is empty. Say <span className="font-mono text-zinc-200">NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...</span> or add tracks from Library.
+                    Queue is empty. Tap <span className="font-mono text-zinc-200">+</span> on tracks in Library to build a queue or ask Google Assistant to play your music.
                   </div>
                 ) : (
                   <div className="divide-y divide-white/6 border-y border-white/8">
@@ -2338,7 +1618,7 @@ export default function App() {
               onAddToScratchQueue={handleAddToScratchQueue}
               onSaveActivePlaylist={handleSaveCurrentQueue}
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
-              onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
+              onRequestErasePlaylist={(num) => handleErasePlaylist(num)}
               onDeleteTrack={handleDeleteTrack}
               onUpdateTrackCategory={handleUpdateTrackCategory}
               onSubscribePodcast={handleSubscribePodcast}
@@ -2367,7 +1647,7 @@ export default function App() {
               onAddToScratchQueue={handleAddToScratchQueue}
               onSaveActivePlaylist={handleSaveCurrentQueue}
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
-              onRequestErasePlaylist={(num) => handleRequestErasePlaylist(num)}
+              onRequestErasePlaylist={(num) => handleErasePlaylist(num)}
               onDeleteTrack={handleDeleteTrack}
               onUpdateTrackCategory={handleUpdateTrackCategory}
               onSubscribePodcast={handleSubscribePodcast}
@@ -2379,7 +1659,7 @@ export default function App() {
           </div>
         )}
 
-        {/* AUDIO ROUTING & VOICE SETTINGS VIEW */}
+        {/* AUDIO ROUTING & ANDROID AUTO VIEW */}
         {activeTab === 'audio' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             <div className="lg:col-span-7 rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
@@ -2412,20 +1692,13 @@ export default function App() {
             </div>
 
             <div className="lg:col-span-5 rounded-2xl bg-[#13151A] border border-white/8 p-5 sm:p-6">
-              <VoiceConsole
-                isMicActive={isMicActive}
-                onToggleMic={handleToggleMic}
-                speechSupported={speechSupported}
-                interimTranscript={interimTranscript}
-                voiceLogs={voiceLogs}
-                pendingConfirmation={pendingConfirmation}
-                ttsEnabled={ttsEnabled}
-                onToggleTts={handleToggleTts}
-                onSubmitVoiceText={handleVoiceCommandText}
-                onConfirmErase={(yes) => executeEraseConfirmed(yes)}
-                localVoices={localVoices}
-                selectedVoiceUri={selectedVoiceUri}
-                onSelectVoiceUri={handleSelectVoiceUri}
+              <AndroidAutoGuidePanel
+                isAndroidAutoConnected={isAndroidAutoConnected}
+                trackCount={musicCount}
+                audiobookCount={audiobookCount}
+                podcastCount={podcastSubscriptions.length}
+                radioCount={radioStations.length}
+                playlistCount={savedPlaylists.length}
               />
             </div>
           </div>
@@ -2444,7 +1717,7 @@ export default function App() {
             activeTab === 'player' ? 'text-amber-400' : 'text-zinc-400'
           }`}
         >
-          {isMicActive ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+          <Disc3 className="w-5 h-5" />
           <span className="text-[11px] font-medium">Player</span>
         </button>
 

@@ -230,7 +230,7 @@ export function LibraryAndPlaylists({
                   Saved Numbered Playlists
                 </h3>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Say “PLAY 1” or “PLAY [song] PLAYLIST” or “ERASE PLAYLIST [number]”
+                  Tap Play below or ask Google Assistant: “Hey Google, play Playlist 1 on ApolloMusicPlayer”
                 </p>
               </div>
               <span className="font-mono text-xs tabular-nums text-zinc-400">
@@ -240,12 +240,8 @@ export function LibraryAndPlaylists({
 
             {savedPlaylists.length === 0 ? (
               <div className="rounded-xl border border-white/8 bg-[#111317] p-5 text-sm text-zinc-400">
-                No saved playlists yet. Build a sequence with{' '}
-                <span className="font-mono text-zinc-200">
-                  NEW PLAYLIST [Song 1] THEN [Song 2] THEN ...
-                </span>{' '}
-                and say{' '}
-                <span className="font-mono text-zinc-200">SAVE PLAYLIST</span>.
+                No saved playlists yet. Tap <span className="font-mono text-zinc-200">+</span> on tracks below to add them to the active queue, then tap{' '}
+                <span className="font-mono text-zinc-200">Save Playlist</span>.
               </div>
             ) : (
               <div className="divide-y divide-white/8 border-y border-white/8">

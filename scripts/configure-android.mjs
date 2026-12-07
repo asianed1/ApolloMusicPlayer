@@ -12,9 +12,20 @@ if (!fs.existsSync(manifestPath)) {
 
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 
+// Strip any legacy internal speech recognition permissions or queries if present
+manifest = manifest.replace(
+  /\s*<uses-permission android:name="android\.permission\.RECORD_AUDIO"\s*\/>/g,
+  ''
+);
+manifest = manifest.replace(
+  /\s*<queries>[\s\S]*?RecognitionService[\s\S]*?<\/queries>\s*/g,
+  '\n\n'
+);
+
 const requiredPermissions = [
   'android.permission.INTERNET',
-  'android.permission.RECORD_AUDIO',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
   'android.permission.MODIFY_AUDIO_SETTINGS',
   'android.permission.WAKE_LOCK',
   'android.permission.BLUETOOTH',
@@ -41,25 +52,127 @@ if (permissionLines.length > 0) {
   console.log(`Injected ${permissionLines.length} Android permissions into AndroidManifest.xml`);
 }
 
-// Add Android 11+ <queries> visibility for on-device RecognitionService and TTS_SERVICE
-if (!manifest.includes('android.speech.RecognitionService')) {
-  const queriesBlock = `    <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-    </queries>
+// Inject Android Auto car metadata, MediaBrowserServiceCompat, and MediaButtonReceiver
+const androidAutoMetaBlock = `
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@mipmap/ic_launcher" />
 
+        <service
+            android:name=".ApolloAutoMediaService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="androidx.media.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 `;
-  manifest = manifest.replace('<application', `${queriesBlock}    <application`);
-  console.log('Added <queries> intents for resident Speech Recognition & TTS.');
+
+if (!manifest.includes('com.google.android.gms.car.application')) {
+  manifest = manifest.replace('</application>', `${androidAutoMetaBlock}    </application>`);
+  console.log('Injected Android Auto metadata, ApolloAutoMediaService, and MediaButtonReceiver.');
 }
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 
-// Patch MainActivity.java so WebView styles dark SystemBars & allows hands-free audio resume after voice "MIC OFF"
+// Add androidx.media dependency in app/build.gradle
+const appGradlePath = path.join(androidRoot, 'app/build.gradle');
+if (fs.existsSync(appGradlePath)) {
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('androidx.media:media')) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation "androidx.media:media:1.7.0"`
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('Added androidx.media:media:1.7.0 dependency to app/build.gradle');
+  }
+}
+
+// Keep native Android Auto plugin & media service classes in ProGuard / R8 release builds
+const proguardPath = path.join(androidRoot, 'app/proguard-rules.pro');
+if (fs.existsSync(proguardPath)) {
+  let pg = fs.readFileSync(proguardPath, 'utf8');
+  if (!pg.includes('ApolloAutoMediaService')) {
+    pg += `\n-keep class com.apollo.musicplayer.ApolloAutoPlugin { *; }\n-keep class com.apollo.musicplayer.ApolloAutoMediaService { *; }\n`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Updated proguard-rules.pro for Android Auto classes.');
+  }
+}
+
+// Create res/xml/automotive_app_desc.xml & custom Android Auto vector action icons
+const resDir = path.join(androidRoot, 'app/src/main/res');
+const autoXmlPath = path.join(resDir, 'xml/automotive_app_desc.xml');
+fs.mkdirSync(path.dirname(autoXmlPath), { recursive: true });
+fs.writeFileSync(
+  autoXmlPath,
+  `<?xml version="1.0" encoding="utf-8"?>\n<automotiveApp>\n    <uses name="media" />\n</automotiveApp>\n`,
+  'utf8'
+);
+
+const drawableDir = path.join(resDir, 'drawable');
+fs.mkdirSync(drawableDir, { recursive: true });
+
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_auto_rew_15.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,5V1L7,6l5,5V7c3.31,0 6,2.69 6,6s-2.69,6 -6,6 -6,-2.69 -6,-6H4c0,4.42 3.58,8 8,8s8,-3.58 8,-8 -3.58,-8 -8,-8z" />
+</vector>
+`,
+  'utf8'
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_auto_fwd_30.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,5V1l5,5 -5,5V7c-3.31,0 -6,2.69 -6,6s2.69,6 6,6 6,-2.69 6,-6h2c0,4.42 -3.58,8 -8,8s-8,-3.58 -8,-8 3.58,-8 8,-8z" />
+</vector>
+`,
+  'utf8'
+);
+
+fs.writeFileSync(
+  path.join(drawableDir, 'ic_auto_speed.xml'),
+  `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.38,8.57l-1.23,1.85a8,8 0 0,1 -0.22,7.58H5.07A8,8 0 0,1 15.58,6.85l1.85,-1.23A10,10 0 0,0 3.35,19a2,2 0 0,0 1.72,1h13.85a2,2 0 0,0 1.74,-1 10,10 0 0,0 -0.28,-10.43zM10.59,15.41a2,2 0 0,0 2.83,0l5.66,-8.49 -8.49,5.66a2,2 0 0,0 0,2.83z" />
+</vector>
+`,
+  'utf8'
+);
+
+// Locate MainActivity.java & package directory
 const javaDir = path.join(androidRoot, 'app/src/main/java');
 function findMainActivity(dir) {
   if (!fs.existsSync(dir)) return null;
@@ -76,9 +189,1447 @@ function findMainActivity(dir) {
 }
 
 const mainActivityPath = findMainActivity(javaDir);
+const packageJavaDir = mainActivityPath
+  ? path.dirname(mainActivityPath)
+  : path.join(javaDir, 'com/apollo/musicplayer');
+fs.mkdirSync(packageJavaDir, { recursive: true });
+
+// Write ApolloAutoStore.java
+fs.writeFileSync(
+  path.join(packageJavaDir, 'ApolloAutoStore.java'),
+  `package com.apollo.musicplayer;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import java.io.File;
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public final class ApolloAutoStore {
+    private static final String PREFS_NAME = "apollo_auto_prefs";
+    private static final String KEY_TRACKS = "tracks_json";
+    private static final String KEY_PLAYLISTS = "playlists_json";
+    private static final String KEY_QUEUE = "queue_ids_json";
+    private static final String KEY_PODCASTS = "podcasts_json";
+    private static final String KEY_RADIO = "radio_json";
+    private static final String KEY_RESUME = "resume_positions_json";
+    private static final String KEY_SPEED = "playback_speed";
+    private static final Set<String> ALLOWED_EXTENSIONS = new HashSet<>();
+
+    static {
+        ALLOWED_EXTENSIONS.add("mp3");
+        ALLOWED_EXTENSIONS.add("flac");
+        ALLOWED_EXTENSIONS.add("wav");
+        ALLOWED_EXTENSIONS.add("aac");
+        ALLOWED_EXTENSIONS.add("alac");
+        ALLOWED_EXTENSIONS.add("m4a");
+        ALLOWED_EXTENSIONS.add("m4b");
+        ALLOWED_EXTENSIONS.add("aiff");
+        ALLOWED_EXTENSIONS.add("aif");
+        ALLOWED_EXTENSIONS.add("ogg");
+        ALLOWED_EXTENSIONS.add("opus");
+    }
+
+    private ApolloAutoStore() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public static File getAudioDir(Context ctx) {
+        File dir = new File(ctx.getFilesDir(), "apollo_auto_audio");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    public static String sanitizeId(String rawId) {
+        if (rawId == null || rawId.isEmpty()) return "track";
+        return rawId.replaceAll("[^a-zA-Z0-9_-]", "_");
+    }
+
+    public static String sanitizeExtension(String fileName) {
+        if (fileName == null) return "bin";
+        int dot = fileName.lastIndexOf('.');
+        if (dot >= 0 && dot < fileName.length() - 1) {
+            String ext = fileName.substring(dot + 1).toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
+            if (ALLOWED_EXTENSIONS.contains(ext)) {
+                return ext;
+            }
+        }
+        return "bin";
+    }
+
+    public static File resolveSafeTargetFile(Context ctx, String trackId, String fileName) throws IOException {
+        File dir = getAudioDir(ctx);
+        String safeId = sanitizeId(trackId);
+        String ext = sanitizeExtension(fileName);
+        File target = new File(dir, safeId + "." + ext);
+        String canonicalDir = dir.getCanonicalPath() + File.separator;
+        String canonicalTarget = target.getCanonicalPath();
+        if (!canonicalTarget.startsWith(canonicalDir)) {
+            throw new SecurityException("Unsafe file path rejected.");
+        }
+        return target;
+    }
+
+    public static File findSyncedAudioFile(Context ctx, String trackId) {
+        File dir = getAudioDir(ctx);
+        String prefix = sanitizeId(trackId) + ".";
+        File[] files = dir.listFiles();
+        if (files == null) return null;
+        for (File f : files) {
+            if (f.isFile() && f.getName().startsWith(prefix)) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    public static Set<String> getSyncedTrackIds(Context ctx) {
+        Set<String> result = new HashSet<>();
+        File dir = getAudioDir(ctx);
+        File[] files = dir.listFiles();
+        if (files == null) return result;
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            int dot = name.lastIndexOf('.');
+            result.add(dot > 0 ? name.substring(0, dot) : name);
+        }
+        return result;
+    }
+
+    public static void deleteTrackFile(Context ctx, String trackId) {
+        File f = findSyncedAudioFile(ctx, trackId);
+        if (f != null && f.exists()) {
+            f.delete();
+        }
+    }
+
+    public static boolean isValidHttpUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl.trim());
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            return scheme != null
+                && (scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
+                && host != null
+                && !host.isEmpty();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void saveCatalog(
+        Context ctx,
+        String tracksJson,
+        String playlistsJson,
+        String queueIdsJson,
+        String podcastsJson,
+        String radioJson,
+        String resumePositionsJson,
+        double playbackSpeed
+    ) {
+        prefs(ctx).edit()
+            .putString(KEY_TRACKS, tracksJson != null ? tracksJson : "[]")
+            .putString(KEY_PLAYLISTS, playlistsJson != null ? playlistsJson : "[]")
+            .putString(KEY_QUEUE, queueIdsJson != null ? queueIdsJson : "[]")
+            .putString(KEY_PODCASTS, podcastsJson != null ? podcastsJson : "[]")
+            .putString(KEY_RADIO, radioJson != null ? radioJson : "[]")
+            .putString(KEY_RESUME, resumePositionsJson != null ? resumePositionsJson : "{}")
+            .putFloat(KEY_SPEED, (float) Math.max(0.75, Math.min(2.5, playbackSpeed)))
+            .apply();
+    }
+
+    public static JSONArray getTracks(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_TRACKS, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static JSONArray getPlaylists(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_PLAYLISTS, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static JSONArray getQueueIds(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_QUEUE, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static JSONArray getPodcasts(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_PODCASTS, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static JSONArray getRadioStations(Context ctx) {
+        try {
+            return new JSONArray(prefs(ctx).getString(KEY_RADIO, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    public static float getPlaybackSpeed(Context ctx) {
+        return prefs(ctx).getFloat(KEY_SPEED, 1.0f);
+    }
+
+    public static void savePlaybackSpeed(Context ctx, float speed) {
+        prefs(ctx).edit().putFloat(KEY_SPEED, Math.max(0.75f, Math.min(2.5f, speed))).apply();
+    }
+
+    public static synchronized String getResumePositionsJson(Context ctx) {
+        return prefs(ctx).getString(KEY_RESUME, "{}");
+    }
+
+    public static synchronized int getResumePositionSec(Context ctx, String trackId) {
+        try {
+            JSONObject obj = new JSONObject(getResumePositionsJson(ctx));
+            return Math.max(0, obj.optInt(trackId, 0));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public static synchronized void updateResumePosition(Context ctx, String trackId, int posSec) {
+        if (trackId == null || trackId.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(getResumePositionsJson(ctx));
+            if (posSec <= 0) {
+                obj.remove(trackId);
+            } else {
+                obj.put(trackId, posSec);
+            }
+            prefs(ctx).edit().putString(KEY_RESUME, obj.toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+}
+`,
+  'utf8'
+);
+
+// Write ApolloAutoPlugin.java
+fs.writeFileSync(
+  path.join(packageJavaDir, 'ApolloAutoPlugin.java'),
+  `package com.apollo.musicplayer;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.util.Base64;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.Set;
+
+@CapacitorPlugin(name = "ApolloAuto")
+public class ApolloAutoPlugin extends Plugin {
+    public static final String ACTION_AUTO_STATUS = "com.apollo.musicplayer.AUTO_STATUS";
+    private BroadcastReceiver statusReceiver;
+
+    @Override
+    public void load() {
+        statusReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                JSObject payload = new JSObject();
+                payload.put("connected", ApolloAutoMediaService.isAutoConnected);
+                notifyListeners("androidAutoConnectionChanged", payload);
+            }
+        };
+        IntentFilter filter = new IntentFilter(ACTION_AUTO_STATUS);
+        ContextCompat.registerReceiver(getContext(), statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (statusReceiver != null) {
+            try {
+                getContext().unregisterReceiver(statusReceiver);
+            } catch (Exception ignored) {
+            }
+            statusReceiver = null;
+        }
+    }
+
+    @PluginMethod
+    public void syncTrackFile(PluginCall call) {
+        String id = call.getString("id");
+        String fileName = call.getString("fileName", "audio.bin");
+        String base64Data = call.getString("base64Data");
+        if (id == null || base64Data == null) {
+            call.reject("Missing id or base64Data");
+            return;
+        }
+        try {
+            byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+            File target = ApolloAutoStore.resolveSafeTargetFile(getContext(), id, fileName);
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(bytes);
+            }
+            JSObject ret = new JSObject();
+            ret.put("synced", true);
+            ret.put("path", target.getAbsolutePath());
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Failed to sync track file", e);
+        }
+    }
+
+    @PluginMethod
+    public void getSyncedTrackIds(PluginCall call) {
+        Set<String> ids = ApolloAutoStore.getSyncedTrackIds(getContext());
+        JSArray arr = new JSArray();
+        for (String id : ids) {
+            arr.put(id);
+        }
+        JSObject ret = new JSObject();
+        ret.put("ids", arr);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void deleteTrackFile(PluginCall call) {
+        String id = call.getString("id");
+        if (id != null) {
+            ApolloAutoStore.deleteTrackFile(getContext(), id);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncCatalog(PluginCall call) {
+        ApolloAutoStore.saveCatalog(
+            getContext(),
+            call.getString("tracksJson", "[]"),
+            call.getString("playlistsJson", "[]"),
+            call.getString("queueIdsJson", "[]"),
+            call.getString("podcastsJson", "[]"),
+            call.getString("radioJson", "[]"),
+            call.getString("resumePositionsJson", "{}"),
+            call.getDouble("playbackSpeed", 1.0)
+        );
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getResumePositions(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("positionsJson", ApolloAutoStore.getResumePositionsJson(getContext()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("connected", ApolloAutoMediaService.isAutoConnected);
+        call.resolve(ret);
+    }
+}
+`,
+  'utf8'
+);
+
+// Write ApolloAutoMediaService.java
+fs.writeFileSync(
+  path.join(packageJavaDir, 'ApolloAutoMediaService.java'),
+  `package com.apollo.musicplayer;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.PlaybackParams;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.support.v4.media.MediaBrowserCompat;
+import android.support.v4.media.MediaDescriptionCompat;
+import android.support.v4.media.MediaMetadataCompat;
+import android.support.v4.media.session.MediaSessionCompat;
+import android.support.v4.media.session.PlaybackStateCompat;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+import androidx.media.MediaBrowserServiceCompat;
+import androidx.media.app.NotificationCompat.MediaStyle;
+import androidx.media.session.MediaButtonReceiver;
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
+    public static volatile boolean isAutoConnected = false;
+
+    private static final String ROOT_ID = "__ROOT__";
+    private static final String TAB_MUSIC = "TAB_MUSIC";
+    private static final String TAB_AUDIOBOOKS = "TAB_AUDIOBOOKS";
+    private static final String TAB_PODCASTS = "TAB_PODCASTS";
+    private static final String TAB_RADIO = "TAB_RADIO";
+    private static final String SUB_PLAYLISTS = "SUB_PLAYLISTS";
+
+    private static final String ACTION_REW_15 = "com.apollo.musicplayer.ACTION_REW_15";
+    private static final String ACTION_FWD_30 = "com.apollo.musicplayer.ACTION_FWD_30";
+    private static final String ACTION_SPEED = "com.apollo.musicplayer.ACTION_SPEED";
+
+    private static final String CHANNEL_ID = "apollo_auto_playback";
+    private static final int NOTIF_ID = 4102;
+
+    private MediaSessionCompat mediaSession;
+    private MediaPlayer mediaPlayer;
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private BroadcastReceiver carReceiver;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final List<PlayableItem> activeQueue = new ArrayList<>();
+    private int currentIndex = 0;
+    private boolean isPlaying = false;
+    private boolean isPrepared = false;
+    private int currentState = PlaybackStateCompat.STATE_NONE;
+    private long pendingSeekMs = 0;
+
+    private static class PlayableItem {
+        String id;
+        String title;
+        String artist;
+        String album;
+        long durationMs;
+        String localPath;
+        String streamUrl;
+        boolean isLive;
+        boolean autoResume;
+    }
+
+    private final Runnable progressSaver = new Runnable() {
+        @Override
+        public void run() {
+            if (isPlaying && mediaPlayer != null && isPrepared) {
+                PlayableItem cur = getCurrentItem();
+                if (cur != null && cur.autoResume && !cur.isLive) {
+                    try {
+                        int posSec = mediaPlayer.getCurrentPosition() / 1000;
+                        if (posSec > 2) {
+                            ApolloAutoStore.updateResumePosition(ApolloAutoMediaService.this, cur.id, posSec);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
+                handler.postDelayed(this, 3000);
+            }
+        }
+    };
+
+    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            pausePlayback();
+        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            if (mediaPlayer != null) {
+                try {
+                    mediaPlayer.setVolume(0.25f, 0.25f);
+                } catch (Exception ignored) {
+                }
+            }
+        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            if (mediaPlayer != null) {
+                try {
+                    mediaPlayer.setVolume(1.0f, 1.0f);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        createNotificationChannel();
+
+        mediaSession = new MediaSessionCompat(this, "ApolloAutoMediaSession");
+        mediaSession.setFlags(
+            MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
+            MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+        );
+        mediaSession.setCallback(new SessionCallback());
+        setSessionToken(mediaSession.getSessionToken());
+        updatePlaybackState(PlaybackStateCompat.STATE_NONE);
+
+        carReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String action = intent != null ? intent.getAction() : null;
+                if ("com.google.android.gms.car.ACTION_MEDIA_CONNECTED".equals(action)) {
+                    setAutoConnected(true);
+                } else if ("com.google.android.gms.car.ACTION_MEDIA_DISCONNECTED".equals(action)) {
+                    setAutoConnected(false);
+                }
+            }
+        };
+        IntentFilter carFilter = new IntentFilter();
+        carFilter.addAction("com.google.android.gms.car.ACTION_MEDIA_CONNECTED");
+        carFilter.addAction("com.google.android.gms.car.ACTION_MEDIA_DISCONNECTED");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(carReceiver, carFilter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(carReceiver, carFilter);
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        MediaButtonReceiver.handleIntent(mediaSession, intent);
+        return super.onStartCommand(intent, flags, startId);
+    }
+
+    @Override
+    public void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        saveCurrentResumeCheckpoint();
+        releasePlayer();
+        if (carReceiver != null) {
+            try {
+                unregisterReceiver(carReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (mediaSession != null) {
+            mediaSession.release();
+        }
+        super.onDestroy();
+    }
+
+    private void setAutoConnected(boolean connected) {
+        isAutoConnected = connected;
+        Intent statusIntent = new Intent(ApolloAutoPlugin.ACTION_AUTO_STATUS);
+        statusIntent.setPackage(getPackageName());
+        sendBroadcast(statusIntent);
+    }
+
+    @Nullable
+    @Override
+    public BrowserRoot onGetRoot(@NonNull String clientPackageName, int clientUid, @Nullable Bundle rootHints) {
+        String pkg = clientPackageName.toLowerCase(Locale.US);
+        if (pkg.contains("gearhead") || pkg.contains("projection") || pkg.contains("car") || pkg.contains("automotive")) {
+            setAutoConnected(true);
+        }
+        Bundle extras = new Bundle();
+        extras.putBoolean("android.media.browse.CONTENT_STYLE_SUPPORTED", true);
+        extras.putInt("android.media.browse.CONTENT_STYLE_BROWSABLE_HINT", 1);
+        extras.putInt("android.media.browse.CONTENT_STYLE_PLAYABLE_HINT", 1);
+        return new BrowserRoot(ROOT_ID, extras);
+    }
+
+    @Override
+    public void onLoadChildren(@NonNull String parentId, @NonNull Result<List<MediaBrowserCompat.MediaItem>> result) {
+        List<MediaBrowserCompat.MediaItem> items = new ArrayList<>();
+
+        if (ROOT_ID.equals(parentId)) {
+            items.add(buildBrowsableItem(TAB_MUSIC, "Music", "Local tracks & playlists"));
+            items.add(buildBrowsableItem(TAB_AUDIOBOOKS, "Audiobooks", "Books & embedded chapters"));
+            items.add(buildBrowsableItem(TAB_PODCASTS, "Podcasts", "Subscribed RSS episodes"));
+            items.add(buildBrowsableItem(TAB_RADIO, "Radio", "Live Internet radio"));
+            result.sendResult(items);
+            return;
+        }
+
+        if (TAB_MUSIC.equals(parentId)) {
+            JSONArray playlists = ApolloAutoStore.getPlaylists(this);
+            if (playlists.length() > 0) {
+                items.add(buildBrowsableItem(SUB_PLAYLISTS, "Saved Playlists (" + playlists.length() + ")", "Tap to browse saved playlists"));
+            }
+            JSONArray tracks = ApolloAutoStore.getTracks(this);
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject trk = tracks.optJSONObject(i);
+                if (trk == null) continue;
+                String cat = trk.optString("mediaCategory", "music");
+                if (!"music".equals(cat)) continue;
+                String id = trk.optString("id");
+                items.add(buildPlayableItem(
+                    "TRACK:" + id,
+                    trk.optString("title", "Track"),
+                    trk.optString("artist", "Unknown Artist"),
+                    trk.optString("format", "") + " · " + trk.optString("album", "")
+                ));
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (SUB_PLAYLISTS.equals(parentId)) {
+            JSONArray playlists = ApolloAutoStore.getPlaylists(this);
+            for (int i = 0; i < playlists.length(); i++) {
+                JSONObject pl = playlists.optJSONObject(i);
+                if (pl == null) continue;
+                int num = pl.optInt("number", i + 1);
+                String name = pl.optString("name", "Playlist " + num);
+                JSONArray trackIds = pl.optJSONArray("trackIds");
+                int count = trackIds != null ? trackIds.length() : 0;
+                items.add(buildBrowsableItem("PL_" + num, "Playlist #" + num + ": " + name, count + " tracks"));
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (parentId.startsWith("PL_")) {
+            int plNum = parseIntSafe(parentId.substring(3), -1);
+            JSONArray playlists = ApolloAutoStore.getPlaylists(this);
+            JSONArray tracks = ApolloAutoStore.getTracks(this);
+            for (int i = 0; i < playlists.length(); i++) {
+                JSONObject pl = playlists.optJSONObject(i);
+                if (pl == null || pl.optInt("number", -1) != plNum) continue;
+                JSONArray ids = pl.optJSONArray("trackIds");
+                if (ids == null) break;
+                for (int j = 0; j < ids.length(); j++) {
+                    JSONObject trk = findTrackJsonById(tracks, ids.optString(j));
+                    if (trk == null) continue;
+                    items.add(buildPlayableItem(
+                        "PLTRACK:" + plNum + ":" + j,
+                        (j + 1) + ". " + trk.optString("title", "Track"),
+                        trk.optString("artist", "Unknown Artist"),
+                        "Playlist #" + plNum
+                    ));
+                }
+                break;
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (TAB_AUDIOBOOKS.equals(parentId)) {
+            JSONArray tracks = ApolloAutoStore.getTracks(this);
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject trk = tracks.optJSONObject(i);
+                if (trk == null || !"audiobook".equals(trk.optString("mediaCategory"))) continue;
+                String id = trk.optString("id");
+                String title = trk.optString("title", "Audiobook");
+                String artist = trk.optString("artist", "Author");
+                JSONArray chapters = trk.optJSONArray("chapters");
+                if (chapters != null && chapters.length() > 0) {
+                    items.add(buildBrowsableItem("BOOK_" + id, title, artist + " · " + chapters.length() + " chapters"));
+                } else {
+                    items.add(buildPlayableItem("TRACK:" + id, title, artist, "Audiobook"));
+                }
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (parentId.startsWith("BOOK_")) {
+            String bookId = parentId.substring(5);
+            JSONArray tracks = ApolloAutoStore.getTracks(this);
+            JSONObject book = findTrackJsonById(tracks, bookId);
+            if (book != null) {
+                int resumeSec = ApolloAutoStore.getResumePositionSec(this, bookId);
+                String resumeSub = resumeSec > 5 ? "Resume at " + formatSec(resumeSec) : "Start from beginning";
+                items.add(buildPlayableItem("TRACK:" + bookId, "Play / Resume " + book.optString("title"), book.optString("artist"), resumeSub));
+
+                JSONArray chapters = book.optJSONArray("chapters");
+                if (chapters != null) {
+                    for (int c = 0; c < chapters.length(); c++) {
+                        JSONObject ch = chapters.optJSONObject(c);
+                        if (ch == null) continue;
+                        int startSec = Math.max(0, (int) Math.round(ch.optDouble("startSec", 0)));
+                        items.add(buildPlayableItem(
+                            "CH:" + bookId + ":" + startSec,
+                            ch.optString("title", "Chapter " + (c + 1)),
+                            book.optString("title"),
+                            "Starts at " + formatSec(startSec)
+                        ));
+                    }
+                }
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (TAB_PODCASTS.equals(parentId)) {
+            JSONArray podcasts = ApolloAutoStore.getPodcasts(this);
+            for (int i = 0; i < podcasts.length(); i++) {
+                JSONObject feed = podcasts.optJSONObject(i);
+                if (feed == null) continue;
+                JSONArray eps = feed.optJSONArray("episodes");
+                int count = eps != null ? eps.length() : 0;
+                items.add(buildBrowsableItem(
+                    "POD_" + feed.optString("id"),
+                    feed.optString("title", "Podcast"),
+                    feed.optString("author", "") + " · " + count + " episodes"
+                ));
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (parentId.startsWith("POD_")) {
+            String feedId = parentId.substring(4);
+            JSONArray podcasts = ApolloAutoStore.getPodcasts(this);
+            for (int i = 0; i < podcasts.length(); i++) {
+                JSONObject feed = podcasts.optJSONObject(i);
+                if (feed == null || !feedId.equals(feed.optString("id"))) continue;
+                JSONArray eps = feed.optJSONArray("episodes");
+                if (eps == null) break;
+                for (int e = 0; e < eps.length(); e++) {
+                    JSONObject ep = eps.optJSONObject(e);
+                    if (ep == null) continue;
+                    String epId = ep.optString("id");
+                    int resumeSec = ApolloAutoStore.getResumePositionSec(this, epId);
+                    String sub = resumeSec > 5 ? "Resume at " + formatSec(resumeSec) : feed.optString("title");
+                    items.add(buildPlayableItem("EP:" + feedId + ":" + e, ep.optString("title", "Episode"), ep.optString("artist", feed.optString("author")), sub));
+                }
+                break;
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        if (TAB_RADIO.equals(parentId)) {
+            JSONArray radio = ApolloAutoStore.getRadioStations(this);
+            for (int i = 0; i < radio.length(); i++) {
+                JSONObject st = radio.optJSONObject(i);
+                if (st == null) continue;
+                items.add(buildPlayableItem(
+                    "RAD:" + st.optString("id"),
+                    st.optString("title", "Radio"),
+                    st.optString("genre", "Internet Radio"),
+                    "Live Stream"
+                ));
+            }
+            result.sendResult(items);
+            return;
+        }
+
+        result.sendResult(items);
+    }
+
+    private MediaBrowserCompat.MediaItem buildBrowsableItem(String mediaId, String title, String subtitle) {
+        MediaDescriptionCompat desc = new MediaDescriptionCompat.Builder()
+            .setMediaId(mediaId)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .build();
+        return new MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_BROWSABLE);
+    }
+
+    private MediaBrowserCompat.MediaItem buildPlayableItem(String mediaId, String title, String subtitle, String description) {
+        MediaDescriptionCompat desc = new MediaDescriptionCompat.Builder()
+            .setMediaId(mediaId)
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setDescription(description)
+            .build();
+        return new MediaBrowserCompat.MediaItem(desc, MediaBrowserCompat.MediaItem.FLAG_PLAYABLE);
+    }
+
+    private class SessionCallback extends MediaSessionCompat.Callback {
+        @Override
+        public void onPlay() {
+            if (mediaPlayer != null && isPrepared) {
+                if (requestFocus()) {
+                    mediaPlayer.start();
+                    applySpeedToPlayer(ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this));
+                    isPlaying = true;
+                    updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
+                    startForegroundNotification();
+                    handler.removeCallbacks(progressSaver);
+                    handler.postDelayed(progressSaver, 3000);
+                }
+            } else if (!activeQueue.isEmpty()) {
+                startItemAtIndex(currentIndex, 0);
+            } else {
+                loadDefaultQueueAndPlay();
+            }
+        }
+
+        @Override
+        public void onPause() {
+            pausePlayback();
+        }
+
+        @Override
+        public void onStop() {
+            saveCurrentResumeCheckpoint();
+            isPlaying = false;
+            releasePlayer();
+            updatePlaybackState(PlaybackStateCompat.STATE_STOPPED);
+            stopForeground(true);
+            stopSelf();
+        }
+
+        @Override
+        public void onSkipToNext() {
+            if (activeQueue.isEmpty()) return;
+            saveCurrentResumeCheckpoint();
+            int nextIdx = (currentIndex + 1) % activeQueue.size();
+            startItemAtIndex(nextIdx, -1);
+        }
+
+        @Override
+        public void onSkipToPrevious() {
+            if (activeQueue.isEmpty()) return;
+            if (mediaPlayer != null && isPrepared) {
+                try {
+                    if (mediaPlayer.getCurrentPosition() > 4000) {
+                        mediaPlayer.seekTo(0);
+                        updatePlaybackState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            saveCurrentResumeCheckpoint();
+            int prevIdx = (currentIndex - 1 + activeQueue.size()) % activeQueue.size();
+            startItemAtIndex(prevIdx, -1);
+        }
+
+        @Override
+        public void onSeekTo(long posMs) {
+            if (mediaPlayer != null && isPrepared) {
+                try {
+                    mediaPlayer.seekTo((int) Math.max(0, posMs));
+                    PlayableItem cur = getCurrentItem();
+                    if (cur != null && cur.autoResume) {
+                        ApolloAutoStore.updateResumePosition(ApolloAutoMediaService.this, cur.id, (int) (posMs / 1000));
+                    }
+                    updatePlaybackState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void onPlayFromMediaId(String mediaId, Bundle extras) {
+            if (mediaId == null) return;
+            saveCurrentResumeCheckpoint();
+
+            if (mediaId.startsWith("PLTRACK:")) {
+                String[] parts = mediaId.split(":");
+                int plNum = parts.length > 1 ? parseIntSafe(parts[1], -1) : -1;
+                int startIdx = parts.length > 2 ? parseIntSafe(parts[2], 0) : 0;
+                loadPlaylistQueue(plNum, startIdx);
+                return;
+            }
+
+            if (mediaId.startsWith("CH:")) {
+                String[] parts = mediaId.split(":");
+                if (parts.length >= 3) {
+                    String trackId = parts[1];
+                    long chapterStartMs = parseIntSafe(parts[2], 0) * 1000L;
+                    PlayableItem item = resolveLocalTrackItem(trackId);
+                    if (item != null) {
+                        activeQueue.clear();
+                        activeQueue.add(item);
+                        startItemAtIndex(0, chapterStartMs);
+                    }
+                }
+                return;
+            }
+
+            if (mediaId.startsWith("TRACK:")) {
+                String trackId = mediaId.substring(6);
+                PlayableItem item = resolveLocalTrackItem(trackId);
+                if (item != null) {
+                    activeQueue.clear();
+                    if ("music".equals(getTrackCategory(trackId))) {
+                        JSONArray tracks = ApolloAutoStore.getTracks(ApolloAutoMediaService.this);
+                        int selectedIdx = 0;
+                        for (int i = 0; i < tracks.length(); i++) {
+                            JSONObject trk = tracks.optJSONObject(i);
+                            if (trk != null && "music".equals(trk.optString("mediaCategory", "music"))) {
+                                PlayableItem m = toPlayableFromTrackJson(trk);
+                                if (m != null) {
+                                    if (m.id.equals(trackId)) selectedIdx = activeQueue.size();
+                                    activeQueue.add(m);
+                                }
+                            }
+                        }
+                        if (!activeQueue.isEmpty()) {
+                            startItemAtIndex(selectedIdx, -1);
+                            return;
+                        }
+                    }
+                    activeQueue.add(item);
+                    startItemAtIndex(0, -1);
+                }
+                return;
+            }
+
+            if (mediaId.startsWith("EP:")) {
+                String[] parts = mediaId.split(":");
+                if (parts.length >= 3) {
+                    String feedId = parts[1];
+                    int epIdx = parseIntSafe(parts[2], 0);
+                    loadPodcastQueue(feedId, epIdx);
+                }
+                return;
+            }
+
+            if (mediaId.startsWith("RAD:")) {
+                String stationId = mediaId.substring(4);
+                loadRadioStation(stationId);
+            }
+        }
+
+        @Override
+        public void onPlayFromSearch(String query, Bundle extras) {
+            String q = query == null ? "" : query.trim().toLowerCase(Locale.US);
+            if (q.isEmpty()) {
+                if (!activeQueue.isEmpty()) {
+                    onPlay();
+                } else {
+                    loadDefaultQueueAndPlay();
+                }
+                return;
+            }
+
+            // Match "playlist N"
+            if (q.contains("playlist")) {
+                String digits = q.replaceAll("[^0-9]", "");
+                if (!digits.isEmpty()) {
+                    int plNum = parseIntSafe(digits, -1);
+                    if (plNum > 0 && loadPlaylistQueue(plNum, 0)) return;
+                }
+                JSONArray playlists = ApolloAutoStore.getPlaylists(ApolloAutoMediaService.this);
+                for (int i = 0; i < playlists.length(); i++) {
+                    JSONObject pl = playlists.optJSONObject(i);
+                    if (pl != null && pl.optString("name", "").toLowerCase(Locale.US).contains(q.replace("playlist", "").trim())) {
+                        loadPlaylistQueue(pl.optInt("number", 1), 0);
+                        return;
+                    }
+                }
+            }
+
+            // Match local tracks & audiobooks
+            JSONArray tracks = ApolloAutoStore.getTracks(ApolloAutoMediaService.this);
+            for (int i = 0; i < tracks.length(); i++) {
+                JSONObject trk = tracks.optJSONObject(i);
+                if (trk == null) continue;
+                String hay = (trk.optString("title") + " " + trk.optString("artist") + " " + trk.optString("album") + " " + trk.optString("genre")).toLowerCase(Locale.US);
+                if (hay.contains(q)) {
+                    PlayableItem item = toPlayableFromTrackJson(trk);
+                    if (item != null) {
+                        activeQueue.clear();
+                        activeQueue.add(item);
+                        startItemAtIndex(0, -1);
+                        return;
+                    }
+                }
+            }
+
+            // Match podcast episodes or shows
+            JSONArray podcasts = ApolloAutoStore.getPodcasts(ApolloAutoMediaService.this);
+            for (int i = 0; i < podcasts.length(); i++) {
+                JSONObject feed = podcasts.optJSONObject(i);
+                if (feed == null) continue;
+                boolean feedMatched = feed.optString("title").toLowerCase(Locale.US).contains(q)
+                    || feed.optString("author").toLowerCase(Locale.US).contains(q);
+                JSONArray eps = feed.optJSONArray("episodes");
+                if (eps == null || eps.length() == 0) continue;
+                if (feedMatched) {
+                    loadPodcastQueue(feed.optString("id"), 0);
+                    return;
+                }
+                for (int e = 0; e < eps.length(); e++) {
+                    JSONObject ep = eps.optJSONObject(e);
+                    if (ep != null && ep.optString("title").toLowerCase(Locale.US).contains(q)) {
+                        loadPodcastQueue(feed.optString("id"), e);
+                        return;
+                    }
+                }
+            }
+
+            // Match radio stations
+            JSONArray radio = ApolloAutoStore.getRadioStations(ApolloAutoMediaService.this);
+            for (int i = 0; i < radio.length(); i++) {
+                JSONObject st = radio.optJSONObject(i);
+                if (st == null) continue;
+                String hay = (st.optString("title") + " " + st.optString("genre")).toLowerCase(Locale.US);
+                if (hay.contains(q)) {
+                    loadRadioStation(st.optString("id"));
+                    return;
+                }
+            }
+
+            loadDefaultQueueAndPlay();
+        }
+
+        @Override
+        public void onCustomAction(String action, Bundle extras) {
+            PlayableItem cur = getCurrentItem();
+            if (ACTION_REW_15.equals(action) && mediaPlayer != null && isPrepared && cur != null && !cur.isLive) {
+                try {
+                    int target = Math.max(0, mediaPlayer.getCurrentPosition() - 15000);
+                    mediaPlayer.seekTo(target);
+                    updatePlaybackState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED);
+                } catch (Exception ignored) {
+                }
+            } else if (ACTION_FWD_30.equals(action) && mediaPlayer != null && isPrepared && cur != null && !cur.isLive) {
+                try {
+                    int dur = mediaPlayer.getDuration();
+                    int target = dur > 0
+                        ? Math.min(dur, mediaPlayer.getCurrentPosition() + 30000)
+                        : mediaPlayer.getCurrentPosition() + 30000;
+                    mediaPlayer.seekTo(target);
+                    updatePlaybackState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED);
+                } catch (Exception ignored) {
+                }
+            } else if (ACTION_SPEED.equals(action) && cur != null && !cur.isLive) {
+                float curSpeed = ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this);
+                float nextSpeed = curSpeed < 1.1f ? 1.25f : curSpeed < 1.4f ? 1.5f : curSpeed < 1.9f ? 2.0f : curSpeed < 2.2f ? 0.75f : 1.0f;
+                ApolloAutoStore.savePlaybackSpeed(ApolloAutoMediaService.this, nextSpeed);
+                applySpeedToPlayer(nextSpeed);
+                updatePlaybackState(isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED);
+            }
+        }
+    }
+
+    private void loadDefaultQueueAndPlay() {
+        JSONArray queueIds = ApolloAutoStore.getQueueIds(this);
+        JSONArray tracks = ApolloAutoStore.getTracks(this);
+        activeQueue.clear();
+        for (int i = 0; i < queueIds.length(); i++) {
+            JSONObject trk = findTrackJsonById(tracks, queueIds.optString(i));
+            PlayableItem item = trk != null ? toPlayableFromTrackJson(trk) : null;
+            if (item != null) activeQueue.add(item);
+        }
+        if (activeQueue.isEmpty()) {
+            for (int i = 0; i < tracks.length(); i++) {
+                PlayableItem item = toPlayableFromTrackJson(tracks.optJSONObject(i));
+                if (item != null) activeQueue.add(item);
+            }
+        }
+        if (!activeQueue.isEmpty()) {
+            startItemAtIndex(0, -1);
+        }
+    }
+
+    private boolean loadPlaylistQueue(int plNum, int startIdx) {
+        JSONArray playlists = ApolloAutoStore.getPlaylists(this);
+        JSONArray tracks = ApolloAutoStore.getTracks(this);
+        for (int i = 0; i < playlists.length(); i++) {
+            JSONObject pl = playlists.optJSONObject(i);
+            if (pl == null || pl.optInt("number", -1) != plNum) continue;
+            JSONArray ids = pl.optJSONArray("trackIds");
+            if (ids == null || ids.length() == 0) return false;
+            activeQueue.clear();
+            for (int j = 0; j < ids.length(); j++) {
+                JSONObject trk = findTrackJsonById(tracks, ids.optString(j));
+                PlayableItem item = trk != null ? toPlayableFromTrackJson(trk) : null;
+                if (item != null) activeQueue.add(item);
+            }
+            if (!activeQueue.isEmpty()) {
+                int idx = Math.max(0, Math.min(startIdx, activeQueue.size() - 1));
+                startItemAtIndex(idx, -1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void loadPodcastQueue(String feedId, int startIdx) {
+        JSONArray podcasts = ApolloAutoStore.getPodcasts(this);
+        for (int i = 0; i < podcasts.length(); i++) {
+            JSONObject feed = podcasts.optJSONObject(i);
+            if (feed == null || !feedId.equals(feed.optString("id"))) continue;
+            JSONArray eps = feed.optJSONArray("episodes");
+            if (eps == null) return;
+            activeQueue.clear();
+            for (int e = 0; e < eps.length(); e++) {
+                JSONObject ep = eps.optJSONObject(e);
+                if (ep == null) continue;
+                String url = ep.optString("streamUrl");
+                if (!ApolloAutoStore.isValidHttpUrl(url)) continue;
+                PlayableItem item = new PlayableItem();
+                item.id = ep.optString("id");
+                item.title = ep.optString("title", "Episode");
+                item.artist = ep.optString("artist", feed.optString("author"));
+                item.album = ep.optString("album", feed.optString("title"));
+                item.durationMs = Math.max(0, (long) ep.optDouble("durationSec", 0) * 1000L);
+                item.streamUrl = url;
+                item.isLive = false;
+                item.autoResume = true;
+                activeQueue.add(item);
+            }
+            if (!activeQueue.isEmpty()) {
+                startItemAtIndex(Math.max(0, Math.min(startIdx, activeQueue.size() - 1)), -1);
+            }
+            return;
+        }
+    }
+
+    private void loadRadioStation(String stationId) {
+        JSONArray radio = ApolloAutoStore.getRadioStations(this);
+        for (int i = 0; i < radio.length(); i++) {
+            JSONObject st = radio.optJSONObject(i);
+            if (st == null || !stationId.equals(st.optString("id"))) continue;
+            String url = st.optString("streamUrl");
+            if (!ApolloAutoStore.isValidHttpUrl(url)) return;
+            PlayableItem item = new PlayableItem();
+            item.id = stationId;
+            item.title = st.optString("title", "Internet Radio");
+            item.artist = st.optString("artist", "Live Stream");
+            item.album = st.optString("genre", "Internet Radio");
+            item.durationMs = 0;
+            item.streamUrl = url;
+            item.isLive = true;
+            item.autoResume = false;
+            activeQueue.clear();
+            activeQueue.add(item);
+            startItemAtIndex(0, 0);
+            return;
+        }
+    }
+
+    private void startItemAtIndex(int index, long explicitSeekMs) {
+        if (activeQueue.isEmpty()) return;
+        currentIndex = Math.max(0, Math.min(index, activeQueue.size() - 1));
+        PlayableItem item = activeQueue.get(currentIndex);
+        if (!requestFocus()) return;
+
+        releasePlayer();
+        isPrepared = false;
+        pendingSeekMs = explicitSeekMs >= 0
+            ? explicitSeekMs
+            : (item.autoResume ? ApolloAutoStore.getResumePositionSec(this, item.id) * 1000L : 0L);
+
+        updateMetadata(item);
+        updatePlaybackState(PlaybackStateCompat.STATE_BUFFERING);
+
+        mediaPlayer = new MediaPlayer();
+        mediaPlayer.setAudioAttributes(
+            new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(item.autoResume ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+        );
+
+        mediaPlayer.setOnPreparedListener(mp -> {
+            isPrepared = true;
+            if (pendingSeekMs > 0 && !item.isLive) {
+                try {
+                    mp.seekTo((int) pendingSeekMs);
+                } catch (Exception ignored) {
+                }
+            }
+            applySpeedToPlayer(item.isLive ? 1.0f : ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this));
+            mp.start();
+            isPlaying = true;
+            updateMetadata(item);
+            updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
+            startForegroundNotification();
+            handler.removeCallbacks(progressSaver);
+            handler.postDelayed(progressSaver, 3000);
+        });
+
+        mediaPlayer.setOnCompletionListener(mp -> {
+            if (item.autoResume) {
+                ApolloAutoStore.updateResumePosition(ApolloAutoMediaService.this, item.id, 0);
+            }
+            if (currentIndex + 1 < activeQueue.size()) {
+                startItemAtIndex(currentIndex + 1, -1);
+            } else {
+                isPlaying = false;
+                updatePlaybackState(PlaybackStateCompat.STATE_PAUSED);
+                stopForeground(false);
+            }
+        });
+
+        mediaPlayer.setOnErrorListener((mp, what, extra) -> {
+            isPlaying = false;
+            isPrepared = false;
+            updatePlaybackState(PlaybackStateCompat.STATE_ERROR);
+            return true;
+        });
+
+        try {
+            if (item.localPath != null) {
+                mediaPlayer.setDataSource(item.localPath);
+                mediaPlayer.prepareAsync();
+            } else if (item.streamUrl != null && ApolloAutoStore.isValidHttpUrl(item.streamUrl)) {
+                mediaPlayer.setDataSource(this, Uri.parse(item.streamUrl));
+                mediaPlayer.prepareAsync();
+            }
+        } catch (Exception e) {
+            isPlaying = false;
+            updatePlaybackState(PlaybackStateCompat.STATE_ERROR);
+        }
+    }
+
+    private void pausePlayback() {
+        saveCurrentResumeCheckpoint();
+        handler.removeCallbacks(progressSaver);
+        if (mediaPlayer != null && isPrepared) {
+            try {
+                if (mediaPlayer.isPlaying()) {
+                    mediaPlayer.pause();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        isPlaying = false;
+        updatePlaybackState(PlaybackStateCompat.STATE_PAUSED);
+        startForegroundNotification();
+        stopForeground(false);
+    }
+
+    private void saveCurrentResumeCheckpoint() {
+        PlayableItem cur = getCurrentItem();
+        if (cur != null && cur.autoResume && !cur.isLive && mediaPlayer != null && isPrepared) {
+            try {
+                int posSec = mediaPlayer.getCurrentPosition() / 1000;
+                if (posSec > 2) {
+                    ApolloAutoStore.updateResumePosition(this, cur.id, posSec);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void applySpeedToPlayer(float speed) {
+        if (mediaPlayer != null && isPrepared && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                PlaybackParams params = mediaPlayer.getPlaybackParams();
+                params.setSpeed(Math.max(0.75f, Math.min(2.5f, speed)));
+                mediaPlayer.setPlaybackParams(params);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void releasePlayer() {
+        if (mediaPlayer != null) {
+            try {
+                mediaPlayer.reset();
+                mediaPlayer.release();
+            } catch (Exception ignored) {
+            }
+            mediaPlayer = null;
+        }
+        isPrepared = false;
+    }
+
+    private boolean requestFocus() {
+        if (audioManager == null) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build();
+            }
+            return audioManager.requestAudioFocus(audioFocusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+        return audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+    }
+
+    private PlayableItem getCurrentItem() {
+        if (currentIndex >= 0 && currentIndex < activeQueue.size()) {
+            return activeQueue.get(currentIndex);
+        }
+        return null;
+    }
+
+    private void updateMetadata(PlayableItem item) {
+        long duration = item.durationMs;
+        if (mediaPlayer != null && isPrepared && !item.isLive) {
+            try {
+                int mpDur = mediaPlayer.getDuration();
+                if (mpDur > 0) duration = mpDur;
+            } catch (Exception ignored) {
+            }
+        }
+        MediaMetadataCompat.Builder mb = new MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, item.id)
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, item.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, item.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, item.album);
+        if (!item.isLive && duration > 0) {
+            mb.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration);
+        }
+        mediaSession.setMetadata(mb.build());
+    }
+
+    private void updatePlaybackState(int state) {
+        currentState = state;
+        long pos = 0;
+        if (mediaPlayer != null && isPrepared) {
+            try {
+                pos = mediaPlayer.getCurrentPosition();
+            } catch (Exception ignored) {
+            }
+        }
+        float speed = state == PlaybackStateCompat.STATE_PLAYING ? ApolloAutoStore.getPlaybackSpeed(this) : 0f;
+        long actions = PlaybackStateCompat.ACTION_PLAY
+            | PlaybackStateCompat.ACTION_PAUSE
+            | PlaybackStateCompat.ACTION_PLAY_PAUSE
+            | PlaybackStateCompat.ACTION_STOP
+            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+            | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
+            | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID
+            | PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH;
+
+        PlayableItem cur = getCurrentItem();
+        if (cur != null && !cur.isLive) {
+            actions |= PlaybackStateCompat.ACTION_SEEK_TO;
+        }
+
+        PlaybackStateCompat.Builder builder = new PlaybackStateCompat.Builder()
+            .setActions(actions)
+            .setState(state, pos, speed);
+
+        if (cur != null && !cur.isLive) {
+            builder.addCustomAction(new PlaybackStateCompat.CustomAction.Builder(ACTION_REW_15, "-15s", R.drawable.ic_auto_rew_15).build());
+            builder.addCustomAction(new PlaybackStateCompat.CustomAction.Builder(ACTION_FWD_30, "+30s", R.drawable.ic_auto_fwd_30).build());
+            String spdLabel = String.format(Locale.US, "%.2fx", ApolloAutoStore.getPlaybackSpeed(this)).replaceAll("0+$", "").replaceAll("\\\\.$", "") + "x";
+            builder.addCustomAction(new PlaybackStateCompat.CustomAction.Builder(ACTION_SPEED, spdLabel, R.drawable.ic_auto_speed).build());
+        }
+
+        mediaSession.setPlaybackState(builder.build());
+        mediaSession.setActive(state == PlaybackStateCompat.STATE_PLAYING || state == PlaybackStateCompat.STATE_BUFFERING);
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "ApolloMediaPlayback", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("Audio and Android Auto playback controls");
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+    }
+
+    private void startForegroundNotification() {
+        PlayableItem cur = getCurrentItem();
+        String title = cur != null ? cur.title : "ApolloMusicPlayer";
+        String artist = cur != null ? cur.artist : "Ready";
+
+        NotificationCompat.Builder nb = new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(true)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS))
+            .addAction(
+                isPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                isPlaying ? "Pause" : "Play",
+                MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_PLAY_PAUSE)
+            )
+            .addAction(android.R.drawable.ic_media_next, "Next", MediaButtonReceiver.buildMediaButtonPendingIntent(this, PlaybackStateCompat.ACTION_SKIP_TO_NEXT))
+            .setStyle(new MediaStyle().setMediaSession(mediaSession.getSessionToken()).setShowActionsInCompactView(0, 1, 2));
+
+        Notification notif = nb.build();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+    }
+
+    private PlayableItem resolveLocalTrackItem(String trackId) {
+        JSONObject trk = findTrackJsonById(ApolloAutoStore.getTracks(this), trackId);
+        return trk != null ? toPlayableFromTrackJson(trk) : null;
+    }
+
+    private String getTrackCategory(String trackId) {
+        JSONObject trk = findTrackJsonById(ApolloAutoStore.getTracks(this), trackId);
+        return trk != null ? trk.optString("mediaCategory", "music") : "music";
+    }
+
+    private PlayableItem toPlayableFromTrackJson(@Nullable JSONObject trk) {
+        if (trk == null) return null;
+        String id = trk.optString("id");
+        File file = ApolloAutoStore.findSyncedAudioFile(this, id);
+        if (file == null || !file.exists()) return null;
+        PlayableItem item = new PlayableItem();
+        item.id = id;
+        item.title = trk.optString("title", "Audio");
+        item.artist = trk.optString("artist", "Unknown");
+        item.album = trk.optString("album", "ApolloMusicPlayer");
+        item.durationMs = Math.max(0, (long) trk.optDouble("durationSec", 0) * 1000L);
+        item.localPath = file.getAbsolutePath();
+        item.isLive = false;
+        String cat = trk.optString("mediaCategory", "music");
+        JSONArray ch = trk.optJSONArray("chapters");
+        item.autoResume = "audiobook".equals(cat) || "podcast".equals(cat) || "M4B".equals(trk.optString("format")) || (ch != null && ch.length() > 0);
+        return item;
+    }
+
+    private static JSONObject findTrackJsonById(JSONArray tracks, String id) {
+        for (int i = 0; i < tracks.length(); i++) {
+            JSONObject t = tracks.optJSONObject(i);
+            if (t != null && id.equals(t.optString("id"))) return t;
+        }
+        return null;
+    }
+
+    private static int parseIntSafe(String s, int fallback) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static String formatSec(int totalSec) {
+        int safe = Math.max(0, totalSec);
+        int h = safe / 3600;
+        int m = (safe % 3600) / 60;
+        int s = safe % 60;
+        if (h > 0) return String.format(Locale.US, "%d:%02d:%02d", h, m, s);
+        return String.format(Locale.US, "%d:%02d", m, s);
+    }
+}
+`,
+  'utf8'
+);
+
+// Patch MainActivity.java so WebView styles dark SystemBars & registers ApolloAutoPlugin
 if (mainActivityPath) {
   let javaSrc = fs.readFileSync(mainActivityPath, 'utf8');
-  if (!javaSrc.includes('setMediaPlaybackRequiresUserGesture')) {
+  if (!javaSrc.includes('ApolloAutoPlugin')) {
     javaSrc = javaSrc
       .replace(
         'import androidx.activity.EdgeToEdge;',
@@ -88,24 +1639,21 @@ import androidx.activity.SystemBarStyle;`
       )
       .replace(
         /super\.onCreate\(savedInstanceState\);\s*EdgeToEdge\.enable\(this\);/m,
-        `super.onCreate(savedInstanceState);
+        `registerPlugin(ApolloAutoPlugin.class);
+        super.onCreate(savedInstanceState);
         EdgeToEdge.enable(
             this,
             SystemBarStyle.dark(Color.parseColor("#0B0C0E")),
             SystemBarStyle.dark(Color.parseColor("#0B0C0E"))
-        );
-        if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
-        }`
+        );`
       );
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
-    console.log('Configured MainActivity dark SystemBars & hands-free voice playback resume.');
+    console.log('Configured MainActivity dark SystemBars & registered ApolloAutoPlugin.');
   }
 }
 
 // Copy custom ApolloMusicPlayer launcher icons & replace all Capacitor splash assets
 const iconsSrcDir = path.resolve(root, 'resources/android');
-const resDir = path.join(androidRoot, 'app/src/main/res');
 
 if (fs.existsSync(iconsSrcDir)) {
   const densities = ['mipmap-mdpi', 'mipmap-hdpi', 'mipmap-xhdpi', 'mipmap-xxhdpi', 'mipmap-xxxhdpi'];
@@ -124,7 +1672,6 @@ if (fs.existsSync(iconsSrcDir)) {
     }
   }
 
-  // Ensure adaptive icon background is pure white (#FFFFFF)
   const bgPath = path.join(resDir, 'values/ic_launcher_background.xml');
   fs.mkdirSync(path.dirname(bgPath), { recursive: true });
   fs.writeFileSync(
@@ -133,13 +1680,11 @@ if (fs.existsSync(iconsSrcDir)) {
     'utf8'
   );
 
-  // Remove unused template vector foreground if present so nothing shows Capacitor default icon
   const templateVectorFg = path.join(resDir, 'drawable-v24/ic_launcher_foreground.xml');
   if (fs.existsSync(templateVectorFg)) {
     fs.unlinkSync(templateVectorFg);
   }
 
-  // Remove all density-specific Capacitor splash.png files and replace with centered dark Apollo splash.xml
   for (const entry of fs.readdirSync(resDir, { withFileTypes: true })) {
     if (entry.isDirectory() && entry.name.startsWith('drawable')) {
       const candidateSplashPng = path.join(resDir, entry.name, 'splash.png');
@@ -164,7 +1709,6 @@ if (fs.existsSync(iconsSrcDir)) {
     );
   }
 
-  // Ensure AppTheme.NoActionBar uses #0B0C0E windowBackground so insets match dark UI
   const stylesPath = path.join(resDir, 'values/styles.xml');
   if (fs.existsSync(stylesPath)) {
     let stylesXml = fs.readFileSync(stylesPath, 'utf8');

@@ -4,13 +4,11 @@ import { audioEngine } from '../services/audioEngine';
 interface SpectrumVisualizerProps {
   isPlaying: boolean;
   hiFiActive: boolean;
-  isMicActive: boolean;
 }
 
 export function SpectrumVisualizer({
   isPlaying,
   hiFiActive,
-  isMicActive,
 }: SpectrumVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -50,7 +48,7 @@ export function SpectrumVisualizer({
 
       const analyser = audioEngine.getAnalyser();
       const streamingRemote = audioEngine.isStreamingRemote();
-      if (analyser && isPlaying && !isMicActive && !streamingRemote) {
+      if (analyser && isPlaying && !streamingRemote) {
         analyser.getByteFrequencyData(freqData);
       } else {
         freqData.fill(0);
@@ -61,7 +59,7 @@ export function SpectrumVisualizer({
 
       for (let i = 0; i < barCount; i++) {
         let raw = 0.04;
-        if (isPlaying && !isMicActive) {
+        if (isPlaying) {
           if (streamingRemote) {
             const waveA = Math.sin(now * 0.0055 + i * 0.42);
             const waveB = Math.cos(now * 0.0085 - i * 0.27);
@@ -77,12 +75,11 @@ export function SpectrumVisualizer({
         const x = i * (barWidth + gap);
         const y = height - barH;
 
-        ctx.fillStyle =
-          isPlaying && !isMicActive
-            ? smoothBars[i] > 0.52
-              ? '#F59E0B'
-              : '#D97706'
-            : '#27272A';
+        ctx.fillStyle = isPlaying
+          ? smoothBars[i] > 0.52
+            ? '#F59E0B'
+            : '#D97706'
+          : '#27272A';
 
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, barH, 2);
@@ -94,7 +91,7 @@ export function SpectrumVisualizer({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, hiFiActive, isMicActive]);
+  }, [isPlaying, hiFiActive]);
 
   return (
     <div className="w-full h-16 flex items-end">
