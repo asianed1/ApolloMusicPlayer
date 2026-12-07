@@ -228,6 +228,121 @@ export function parsePodcastRssXml(
   };
 }
 
+export interface PresetPodcastFeed {
+  id: string;
+  title: string;
+  author: string;
+  genre: string;
+  feedUrl: string;
+}
+
+export const PRESET_PODCAST_FEEDS: PresetPodcastFeed[] = [
+  {
+    id: 'preset-npr-up-first',
+    title: 'Up First',
+    author: 'NPR',
+    genre: 'Daily News',
+    feedUrl: 'https://feeds.npr.org/510318/podcast.xml',
+  },
+  {
+    id: 'preset-npr-news-now',
+    title: 'NPR News Now',
+    author: 'NPR',
+    genre: 'Hourly News',
+    feedUrl: 'https://feeds.npr.org/510320/podcast.xml',
+  },
+  {
+    id: 'preset-npr-planet-money',
+    title: 'Planet Money',
+    author: 'NPR',
+    genre: 'Economics',
+    feedUrl: 'https://feeds.npr.org/510289/podcast.xml',
+  },
+  {
+    id: 'preset-bbc-global-news',
+    title: 'Global News Podcast',
+    author: 'BBC World Service',
+    genre: 'World News',
+    feedUrl: 'https://podcasts.files.bbci.co.uk/p029399x.rss',
+  },
+  {
+    id: 'preset-bbc-briefing-room',
+    title: 'The Briefing Room',
+    author: 'BBC Radio 4',
+    genre: 'Analysis',
+    feedUrl: 'https://podcasts.files.bbci.co.uk/b07cblx9.rss',
+  },
+];
+
+export interface PodcastSearchResult {
+  id: string;
+  title: string;
+  author: string;
+  genre: string;
+  feedUrl: string;
+  coverUrl?: string;
+  episodeCount?: number;
+}
+
+interface ApplePodcastApiItem {
+  collectionId?: number;
+  collectionName?: string;
+  artistName?: string;
+  primaryGenreName?: string;
+  feedUrl?: string;
+  artworkUrl600?: string;
+  artworkUrl100?: string;
+  trackCount?: number;
+}
+
+export async function searchApplePodcasts(
+  query: string
+): Promise<PodcastSearchResult[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+
+  const endpoint = `https://itunes.apple.com/search?media=podcast&entity=podcast&term=${encodeURIComponent(
+    trimmed
+  )}&limit=12`;
+
+  let payload: { results?: ApplePodcastApiItem[] } = {};
+  if (Capacitor.isNativePlatform()) {
+    const res = await CapacitorHttp.get({ url: endpoint });
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Apple Podcasts directory returned HTTP ${res.status}.`);
+    }
+    payload =
+      typeof res.data === 'string'
+        ? (JSON.parse(res.data) as { results?: ApplePodcastApiItem[] })
+        : ((res.data ?? {}) as { results?: ApplePodcastApiItem[] });
+  } else {
+    const res = await fetch(endpoint);
+    if (!res.ok) {
+      throw new Error(`Apple Podcasts directory returned HTTP ${res.status}.`);
+    }
+    payload = (await res.json()) as { results?: ApplePodcastApiItem[] };
+  }
+
+  const results: PodcastSearchResult[] = [];
+  for (const item of payload.results ?? []) {
+    const safeFeedUrl = validateSafeMediaUrl(item.feedUrl || '');
+    if (!safeFeedUrl) continue;
+    const safeCover =
+      validateSafeMediaUrl(item.artworkUrl600 || item.artworkUrl100 || '') ??
+      undefined;
+    results.push({
+      id: `apple-${item.collectionId ?? safeFeedUrl}`,
+      title: (item.collectionName || 'Podcast').trim(),
+      author: (item.artistName || 'Podcast Creator').trim(),
+      genre: (item.primaryGenreName || 'Podcast').trim(),
+      feedUrl: safeFeedUrl,
+      coverUrl: safeCover,
+      episodeCount: item.trackCount,
+    });
+  }
+  return results;
+}
+
 export async function fetchPodcastRss(feedUrl: string): Promise<PodcastSubscription> {
   const safeUrl = validateSafeMediaUrl(feedUrl);
   if (!safeUrl) {

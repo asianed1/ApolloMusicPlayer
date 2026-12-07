@@ -19,6 +19,7 @@ import {
 } from '../src/services/hardwareService';
 import {
   parsePodcastRssXml,
+  PRESET_PODCAST_FEEDS,
   validateSafeMediaUrl,
 } from '../src/services/mediaFeedService';
 import {
@@ -347,6 +348,15 @@ function testVoiceCommands() {
   );
   assert.equal(altPick.action.type, 'new_playlist');
   assert.equal(altPick.action.tracks.length, 2);
+
+  // Stuttered spoken-media commands
+  assert.deepEqual(parseVoiceCommand('uh b-b-bookmark', fullLibrary, null), {
+    type: 'add_bookmark',
+  });
+  assert.deepEqual(parseVoiceCommand('um r-r-rewind 15', fullLibrary, null), {
+    type: 'skip_seconds',
+    deltaSec: -15,
+  });
 }
 
 function testCodecHeadersExtensionsAndChapters() {
@@ -494,6 +504,13 @@ function testPodcastRssAndUrlSafety() {
   assert.equal(parsedFeed.episodes.length, 1);
   assert.equal(parsedFeed.episodes[0].title, 'Episode 1: Acoustics');
   assert.equal(parsedFeed.episodes[0].durationSec, 42 * 60 + 10);
+
+  // Verify NPR & BBC preset feeds are present with safe HTTPS RSS URLs
+  assert.ok(PRESET_PODCAST_FEEDS.some((p) => p.author.includes('NPR')));
+  assert.ok(PRESET_PODCAST_FEEDS.some((p) => p.author.includes('BBC')));
+  for (const preset of PRESET_PODCAST_FEEDS) {
+    assert.ok(validateSafeMediaUrl(preset.feedUrl)?.startsWith('https://'));
+  }
 }
 
 function testHardwarePriorityRouting() {

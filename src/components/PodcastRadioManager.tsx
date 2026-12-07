@@ -1,13 +1,21 @@
 import { useState } from 'react';
 import {
+  Check,
   ListPlus,
   Play,
+  Plus,
   Podcast,
   Radio,
   RefreshCw,
+  Search,
   Trash2,
 } from 'lucide-react';
-import { episodeToTrack } from '../services/mediaFeedService';
+import {
+  episodeToTrack,
+  PodcastSearchResult,
+  PRESET_PODCAST_FEEDS,
+  searchApplePodcasts,
+} from '../services/mediaFeedService';
 import { PodcastSubscription, Track } from '../types/audio';
 
 interface PodcastRadioManagerProps {
@@ -48,33 +56,77 @@ export function PodcastRadioManager({
 }: PodcastRadioManagerProps) {
   const [rssUrl, setRssUrl] = useState('');
   const [rssBusy, setRssBusy] = useState(false);
+  const [subscribingUrl, setSubscribingUrl] = useState<string | null>(null);
   const [rssError, setRssError] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [expandedFeedId, setExpandedFeedId] = useState<string | null>(
     podcasts[0]?.id ?? null
   );
 
+  // Apple Podcasts Directory Search
+  const [appleQuery, setAppleQuery] = useState('');
+  const [appleBusy, setAppleBusy] = useState(false);
+  const [appleResults, setAppleResults] = useState<PodcastSearchResult[]>([]);
+  const [appleError, setAppleError] = useState<string | null>(null);
+
   const [stationName, setStationName] = useState('');
   const [stationUrl, setStationUrl] = useState('');
   const [stationGenre, setStationGenre] = useState('');
   const [radioError, setRadioError] = useState<string | null>(null);
 
+  const subscribedUrls = new Set(podcasts.map((p) => p.feedUrl));
+
+  const subscribeToFeedUrl = async (feedUrl: string, label?: string) => {
+    setRssError(null);
+    setSubscribingUrl(feedUrl);
+    try {
+      await onSubscribePodcast(feedUrl);
+      setExpandedFeedId(`pod-${feedUrl}`);
+    } catch (err) {
+      const base =
+        err instanceof Error ? err.message : 'Unable to load podcast RSS feed.';
+      const isCorsFetchFail =
+        base.toLowerCase().includes('failed to fetch') ||
+        base.toLowerCase().includes('networkerror');
+      setRssError(
+        isCorsFetchFail
+          ? `${label ? `${label}: ` : ''}Remote RSS server blocked browser CORS preview; inside the installed Android APK this feed fetches natively.`
+          : base
+      );
+    } finally {
+      setSubscribingUrl(null);
+    }
+  };
+
   const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rssUrl.trim()) return;
-    setRssError(null);
     setRssBusy(true);
     try {
-      await onSubscribePodcast(rssUrl.trim());
+      await subscribeToFeedUrl(rssUrl.trim());
       setRssUrl('');
-    } catch (err) {
-      setRssError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load podcast RSS feed. Note: desktop browsers require CORS headers; Android APK fetches feeds natively.'
-      );
     } finally {
       setRssBusy(false);
+    }
+  };
+
+  const handleSearchApple = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appleQuery.trim()) return;
+    setAppleError(null);
+    setAppleBusy(true);
+    try {
+      const results = await searchApplePodcasts(appleQuery.trim());
+      setAppleResults(results);
+      if (results.length === 0) {
+        setAppleError('No matching podcasts with public RSS feeds found.');
+      }
+    } catch (err) {
+      setAppleError(
+        err instanceof Error ? err.message : 'Unable to search Apple Podcasts directory.'
+      );
+    } finally {
+      setAppleBusy(false);
     }
   };
 
@@ -110,26 +162,167 @@ export function PodcastRadioManager({
 
   return (
     <div className="space-y-8">
-      {/* Podcast RSS Feeds */}
+      {/* Preset NPR & BBC Shows + Apple Podcasts Search + Custom RSS */}
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <Podcast className="w-4 h-4 text-amber-400" />
           <div>
             <h4 className="text-sm font-semibold text-zinc-100">
-              Podcast RSS Subscriptions
+              Podcast Presets, Apple Podcasts Directory &amp; Custom RSS
             </h4>
             <p className="text-xs text-zinc-400">
-              Paste any public http/https podcast RSS feed URL to stream episodes natively in Apollo.
+              One-tap subscribe to NPR &amp; BBC feeds, search Apple Podcasts for real RSS shows, or paste any RSS feed URL.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-2">
+        {/* Featured Presets: NPR & BBC */}
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-zinc-300">
+            Preset Podcasts (NPR &amp; BBC)
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {PRESET_PODCAST_FEEDS.map((preset) => {
+              const isSubscribed = subscribedUrls.has(preset.feedUrl);
+              const isLoadingThis = subscribingUrl === preset.feedUrl;
+              return (
+                <div
+                  key={preset.id}
+                  className="p-3 rounded-xl bg-[#111317] border border-white/8 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-zinc-100 truncate">
+                      {preset.title}
+                    </p>
+                    <p className="text-[11px] text-zinc-400 truncate">
+                      {preset.author} · {preset.genre}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isLoadingThis}
+                    onClick={() => subscribeToFeedUrl(preset.feedUrl, preset.title)}
+                    className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+                      isSubscribed
+                        ? 'bg-white/8 text-amber-300 hover:bg-white/12'
+                        : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                    } disabled:opacity-50`}
+                  >
+                    {isLoadingThis ? (
+                      <span>Loading...</span>
+                    ) : isSubscribed ? (
+                      <>
+                        <Check className="w-3 h-3" />
+                        <span>Subscribed</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3 h-3" />
+                        <span>Subscribe</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Search Apple Podcasts Directory */}
+        <div className="space-y-2.5 pt-1">
+          <p className="text-xs font-medium text-zinc-300">
+            Discover &amp; Select Shows from Apple Podcasts
+          </p>
+          <form onSubmit={handleSearchApple} className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={appleQuery}
+                onChange={(e) => setAppleQuery(e.target.value)}
+                placeholder="Search Apple Podcasts (e.g. Radiolab, TED, History, Jazz)..."
+                className="w-full h-11 pl-9 pr-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={appleBusy}
+              className="min-h-[44px] px-4 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-50 text-zinc-100 text-xs font-semibold whitespace-nowrap transition-colors"
+            >
+              {appleBusy ? 'Searching...' : 'Search Apple Podcasts'}
+            </button>
+          </form>
+
+          {appleError && (
+            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+              {appleError}
+            </p>
+          )}
+
+          {appleResults.length > 0 && (
+            <div className="max-h-72 overflow-y-auto divide-y divide-white/6 rounded-xl border border-white/10 bg-[#111317]">
+              {appleResults.map((item) => {
+                const isSubscribed = subscribedUrls.has(item.feedUrl);
+                const isLoadingThis = subscribingUrl === item.feedUrl;
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {item.coverUrl ? (
+                        <img
+                          src={item.coverUrl}
+                          alt={item.title}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-lg object-cover shrink-0 bg-zinc-900"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-[#181B20] border border-white/8 flex items-center justify-center shrink-0 text-amber-400">
+                          <Podcast className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-zinc-100 truncate">
+                          {item.title}
+                        </p>
+                        <p className="text-xs text-zinc-400 truncate">
+                          {item.author} · {item.genre}
+                          {item.episodeCount ? ` · ${item.episodeCount} eps` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={isLoadingThis}
+                      onClick={() => subscribeToFeedUrl(item.feedUrl, item.title)}
+                      className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors ${
+                        isSubscribed
+                          ? 'bg-white/8 text-amber-300 hover:bg-white/12'
+                          : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                      } disabled:opacity-50`}
+                    >
+                      {isLoadingThis
+                        ? 'Adding...'
+                        : isSubscribed
+                          ? 'Subscribed'
+                          : 'Subscribe'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Custom Direct RSS URL */}
+        <form onSubmit={handleSubscribe} className="flex flex-col sm:flex-row gap-2 pt-1">
           <input
             type="url"
             value={rssUrl}
             onChange={(e) => setRssUrl(e.target.value)}
-            placeholder="https://example.com/podcast/feed.xml"
+            placeholder="Or paste any custom podcast RSS URL (https://...)..."
             className="flex-1 h-11 px-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
           />
           <button
@@ -147,9 +340,10 @@ export function PodcastRadioManager({
           </p>
         )}
 
+        {/* Active Subscribed Feeds */}
         {podcasts.length === 0 ? (
           <div className="rounded-xl border border-white/8 bg-[#111317] p-4 text-xs text-zinc-400">
-            No podcast RSS feeds subscribed yet.
+            No podcast RSS feeds subscribed yet. Tap any NPR/BBC preset above or search Apple Podcasts.
           </div>
         ) : (
           <div className="space-y-3">

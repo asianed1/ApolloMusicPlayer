@@ -34,6 +34,7 @@ import {
   createRadioTrack,
   episodeToTrack,
   fetchPodcastRss,
+  PRESET_PODCAST_FEEDS,
 } from './services/mediaFeedService';
 import {
   deleteLocalTrackFromDb,
@@ -336,6 +337,38 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  // Seed official NPR & BBC preset podcasts once on first launch
+  useEffect(() => {
+    const SEED_KEY = 'apollo_preset_podcasts_seeded_v1';
+    try {
+      if (localStorage.getItem(SEED_KEY) || podcastSubscriptions.length > 0) return;
+      localStorage.setItem(SEED_KEY, '1');
+    } catch {
+      return;
+    }
+
+    let active = true;
+    const defaultPresets = PRESET_PODCAST_FEEDS.filter(
+      (p) => p.id === 'preset-npr-up-first' || p.id === 'preset-bbc-global-news'
+    );
+    for (const preset of defaultPresets) {
+      void fetchPodcastRss(preset.feedUrl)
+        .then((feed) => {
+          if (!active) return;
+          setPodcastSubscriptions((prev) =>
+            prev.some((p) => p.feedUrl === feed.feedUrl) ? prev : [...prev, feed]
+          );
+        })
+        .catch(() => {
+          // Silently skip in browser preview if remote feed blocks CORS; remains 1-tap preset in Podcasts & Radio
+        });
+    }
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Persist playlists & active queue locally

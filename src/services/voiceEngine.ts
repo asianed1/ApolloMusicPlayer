@@ -687,7 +687,10 @@ export function parseVoiceCommand(
   }
 
   // 8b. Spoken Audiobook / Podcast Controls: BOOKMARK, SLEEP TIMER, SPEED, SKIP / REWIND
-  if (/^(?:add\s+|save\s+)?(?:a\s+)?bookmark$|^(?:mark\s+(?:spot|position))$/.test(stripped)) {
+  if (
+    /^(?:add\s+|save\s+)?(?:a\s+)?bookmark$|^(?:mark\s+(?:spot|position))$/.test(stripped) ||
+    isFuzzyCommand(stripped, ['bookmark', 'add bookmark', 'save bookmark'], 0.76)
+  ) {
     return { type: 'add_bookmark' };
   }
 
@@ -732,7 +735,10 @@ export function parseVoiceCommand(
       return { type: 'skip_seconds', deltaSec: sec };
     }
   }
-  if (/^fast\s+forward$|^skip\s+ahead$|^skip\s+forward$/.test(stripped)) {
+  if (
+    /^fast\s+forward$|^skip\s+ahead$|^skip\s+forward$/.test(stripped) ||
+    isFuzzyCommand(stripped, ['fast forward', 'skip ahead', 'skip forward'], 0.78)
+  ) {
     return { type: 'skip_seconds', deltaSec: 30 };
   }
 
@@ -745,7 +751,10 @@ export function parseVoiceCommand(
       return { type: 'skip_seconds', deltaSec: -sec };
     }
   }
-  if (/^rewind$|^skip\s+back$|^jump\s+back$/.test(stripped)) {
+  if (
+    /^rewind$|^skip\s+back$|^jump\s+back$/.test(stripped) ||
+    isFuzzyCommand(stripped, ['rewind', 'skip back', 'jump back'], 0.78)
+  ) {
     return { type: 'skip_seconds', deltaSec: -15 };
   }
 
