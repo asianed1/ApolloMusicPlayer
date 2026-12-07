@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   ListPlus,
@@ -19,14 +18,13 @@ import {
   PRESET_PODCAST_FEEDS,
   searchApplePodcasts,
 } from '../services/mediaFeedService';
-import { PodcastSubscription, SavedPlaylist, Track } from '../types/audio';
+import { PodcastSubscription, Track } from '../types/audio';
 
 interface PodcastRadioManagerProps {
   podcasts: PodcastSubscription[];
   radioStations: Track[];
   currentTrackId: string | null;
   queueIds: string[];
-  savedPlaylists: SavedPlaylist[];
   resumePositions: Record<string, number>;
   onSubscribePodcast: (feedUrl: string) => Promise<void>;
   onRefreshPodcast: (feed: PodcastSubscription) => Promise<void>;
@@ -34,9 +32,7 @@ interface PodcastRadioManagerProps {
   onAddRadioStation: (name: string, streamUrl: string, genre: string) => Promise<void>;
   onRemoveRadioStation: (stationId: string) => void;
   onPlayTrack: (track: Track) => void;
-  onAddToQueue: (track: Track) => void;
-  onAddTrackToSavedPlaylist: (playlistNumber: number, track: Track) => void;
-  onCreatePlaylistWithTrack: (track: Track) => void;
+  onToggleInPlaylist: (track: Track) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -53,7 +49,6 @@ export function PodcastRadioManager({
   radioStations,
   currentTrackId,
   queueIds,
-  savedPlaylists,
   resumePositions,
   onSubscribePodcast,
   onRefreshPodcast,
@@ -61,13 +56,10 @@ export function PodcastRadioManager({
   onAddRadioStation,
   onRemoveRadioStation,
   onPlayTrack,
-  onAddToQueue,
-  onAddTrackToSavedPlaylist,
-  onCreatePlaylistWithTrack,
+  onToggleInPlaylist,
 }: PodcastRadioManagerProps) {
   const [showReprogram, setShowReprogram] = useState(false);
   const [expandedFeedId, setExpandedFeedId] = useState<string | null>(null);
-  const [pickerTrackId, setPickerTrackId] = useState<string | null>(null);
   const [subscribingUrl, setSubscribingUrl] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -325,103 +317,50 @@ export function PodcastRadioManager({
                   {feed.episodes.slice(0, 15).map((ep) => {
                     const trk = episodeToTrack(feed, ep);
                     const isCurrent = currentTrackId === trk.id;
-                    const isInQueue = queueIds.includes(trk.id);
-                    const isPickerOpen = pickerTrackId === trk.id;
+                    const isSelected = queueIds.includes(trk.id);
                     const savedPos = resumePositions[trk.id];
                     return (
-                      <div key={ep.id} className="py-2 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onPlayTrack(trk)}
-                            className="flex-1 min-w-0 text-left"
-                          >
-                            <p
-                              className={`text-xs font-medium truncate ${
-                                isCurrent ? 'text-amber-400' : 'text-zinc-200 hover:text-amber-200'
-                              }`}
-                            >
-                              {ep.title}
-                            </p>
-                            <p className="text-[11px] font-mono text-zinc-500 tabular-nums">
-                              {formatDuration(ep.durationSec)}
-                              {savedPos && savedPos > 5 ? ` · ${formatDuration(savedPos)}` : ''}
-                            </p>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPickerTrackId(isPickerOpen ? null : trk.id)
-                            }
-                            aria-expanded={isPickerOpen}
-                            aria-label={`Select playlist for ${ep.title}`}
-                            className={`min-h-[32px] min-w-[32px] rounded-md flex items-center justify-center shrink-0 transition-colors ${
-                              isPickerOpen
-                                ? 'bg-amber-500 text-zinc-950'
-                                : isInQueue
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : 'bg-white/5 hover:bg-white/10 text-zinc-300'
+                      <div
+                        key={ep.id}
+                        className="py-2 flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onPlayTrack(trk)}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <p
+                            className={`text-xs font-medium truncate ${
+                              isCurrent ? 'text-amber-400' : 'text-zinc-200 hover:text-amber-200'
                             }`}
                           >
-                            <ListPlus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        {isPickerOpen && (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onAddToQueue(trk);
-                                setPickerTrackId(null);
-                              }}
-                              className="min-h-[30px] px-2 rounded-md bg-white/8 hover:bg-white/15 text-[11px] text-zinc-100 inline-flex items-center gap-1"
-                            >
-                              {isInQueue ? (
-                                <Check className="w-3 h-3 text-amber-400" />
-                              ) : (
-                                <Plus className="w-3 h-3 text-amber-400" />
-                              )}
-                              <span>Queue</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onCreatePlaylistWithTrack(trk);
-                                setPickerTrackId(null);
-                              }}
-                              className="min-h-[30px] px-2 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-medium text-amber-300 inline-flex items-center gap-1"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>New Playlist</span>
-                            </button>
-
-                            {savedPlaylists.map((pl) => {
-                              const alreadyInPl = pl.trackIds.includes(trk.id);
-                              return (
-                                <button
-                                  key={pl.number}
-                                  type="button"
-                                  onClick={() => {
-                                    onAddTrackToSavedPlaylist(pl.number, trk);
-                                    setPickerTrackId(null);
-                                  }}
-                                  className="min-h-[30px] px-2 rounded-md bg-[#1C2027] hover:bg-white/15 border border-white/10 text-[11px] text-zinc-200 inline-flex items-center gap-1 max-w-[160px]"
-                                >
-                                  {alreadyInPl ? (
-                                    <Check className="w-3 h-3 text-amber-400 shrink-0" />
-                                  ) : (
-                                    <Plus className="w-3 h-3 text-zinc-400 shrink-0" />
-                                  )}
-                                  <span className="truncate">
-                                    #{pl.number} {pl.name}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                            {ep.title}
+                          </p>
+                          <p className="text-[11px] font-mono text-zinc-500 tabular-nums">
+                            {formatDuration(ep.durationSec)}
+                            {savedPos && savedPos > 5 ? ` · ${formatDuration(savedPos)}` : ''}
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleInPlaylist(trk);
+                          }}
+                          aria-pressed={isSelected}
+                          aria-label={
+                            isSelected
+                              ? `Remove ${ep.title} from playlist`
+                              : `Add ${ep.title} to playlist`
+                          }
+                          className={`min-h-[32px] min-w-[32px] rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                              : 'bg-white/5 hover:bg-white/10 text-zinc-300'
+                          }`}
+                        >
+                          <ListPlus className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     );
                   })}
@@ -463,6 +402,7 @@ export function PodcastRadioManager({
         {/* Internet Radio Stations */}
         {radioStations.map((station) => {
           const isCurrent = currentTrackId === station.id;
+          const isSelected = queueIds.includes(station.id);
           return (
             <div key={station.id} className="py-2 flex items-center justify-between gap-2">
               <button
@@ -484,6 +424,26 @@ export function PodcastRadioManager({
               </button>
 
               <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleInPlaylist(station);
+                  }}
+                  aria-pressed={isSelected}
+                  aria-label={
+                    isSelected
+                      ? `Remove ${station.title} from playlist`
+                      : `Add ${station.title} to playlist`
+                  }
+                  className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center transition-colors ${
+                    isSelected
+                      ? 'bg-amber-500 text-zinc-950 hover:bg-amber-400'
+                      : 'bg-white/5 hover:bg-white/10 text-zinc-300'
+                  }`}
+                >
+                  <ListPlus className="w-3.5 h-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => onPlayTrack(station)}

@@ -735,9 +735,28 @@ export default function App() {
     setIsPlaying(true);
   };
 
-  const handleAddToScratchQueue = (track: Track) => {
-    setQueueIds((prev) => [...prev, track.id]);
-    setActiveSavedPlaylistNumber(null);
+  const handleToggleQueueTrack = (track: Track) => {
+    const isIncluded = queueIds.includes(track.id);
+    const nextQueue = isIncluded
+      ? queueIds.filter((id) => id !== track.id)
+      : [...queueIds, track.id];
+
+    setQueueIds(nextQueue);
+    if (isIncluded) {
+      setCurrentTrackIndex((idx) =>
+        Math.max(0, Math.min(idx, Math.max(0, nextQueue.length - 1)))
+      );
+    }
+
+    if (activeSavedPlaylistNumber !== null) {
+      setSavedPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.number === activeSavedPlaylistNumber
+            ? { ...pl, trackIds: nextQueue }
+            : pl
+        )
+      );
+    }
   };
 
   const handleSaveCurrentQueue = () => {
@@ -758,42 +777,6 @@ export default function App() {
     };
     setSavedPlaylists((prev) => [...prev, saved]);
     setActiveSavedPlaylistNumber(nextNum);
-  };
-
-  const handleAddTrackToSavedPlaylist = (playlistNumber: number, track: Track) => {
-    setSavedPlaylists((prev) =>
-      prev.map((pl) => {
-        if (pl.number !== playlistNumber) return pl;
-        const nextIds = [...pl.trackIds, track.id];
-        const firstTrack = fullLibrary.find((t) => t.id === nextIds[0]);
-        const baseTitle = firstTrack?.title ?? track.title;
-        return {
-          ...pl,
-          name:
-            nextIds.length === 1
-              ? baseTitle
-              : `${baseTitle} + ${nextIds.length - 1}`,
-          trackIds: nextIds,
-        };
-      })
-    );
-    if (activeSavedPlaylistNumber === playlistNumber) {
-      setQueueIds((prev) => [...prev, track.id]);
-    }
-  };
-
-  const handleCreatePlaylistWithTrack = (track: Track) => {
-    const nextNum =
-      savedPlaylists.length === 0
-        ? 1
-        : Math.max(...savedPlaylists.map((p) => p.number)) + 1;
-    const saved: SavedPlaylist = {
-      number: nextNum,
-      name: track.title,
-      trackIds: [track.id],
-      createdAt: Date.now(),
-    };
-    setSavedPlaylists((prev) => [...prev, saved]);
   };
 
   const handlePlaySavedPlaylist = (playlistNumber: number) => {
@@ -1374,9 +1357,7 @@ export default function App() {
               onSelectQueueTrack={handleSelectTrackFromQueue}
               onMoveQueueItem={handleMoveQueueItem}
               onRemoveQueueItem={handleRemoveQueueItem}
-              onAddToScratchQueue={handleAddToScratchQueue}
-              onAddTrackToSavedPlaylist={handleAddTrackToSavedPlaylist}
-              onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
+              onToggleInPlaylist={handleToggleQueueTrack}
               onSaveActivePlaylist={handleSaveCurrentQueue}
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
               onDeletePlaylist={handleDeletePlaylist}
@@ -1388,7 +1369,6 @@ export default function App() {
               radioStations={radioStations}
               currentTrackId={currentTrack?.id ?? null}
               queueIds={queueIds}
-              savedPlaylists={savedPlaylists}
               resumePositions={resumePositions}
               onSubscribePodcast={handleSubscribePodcast}
               onRefreshPodcast={handleRefreshPodcast}
@@ -1396,9 +1376,7 @@ export default function App() {
               onAddRadioStation={handleAddRadioStation}
               onRemoveRadioStation={handleRemoveRadioStation}
               onPlayTrack={handlePlayLibraryTrack}
-              onAddToQueue={handleAddToScratchQueue}
-              onAddTrackToSavedPlaylist={handleAddTrackToSavedPlaylist}
-              onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
+              onToggleInPlaylist={handleToggleQueueTrack}
             />
           </div>
         </div>
