@@ -20,15 +20,13 @@ export function SpectrumVisualizer({
 
     let rafId = 0;
     let lastDraw = 0;
-    const barCount = 44;
-    const smoothBars = new Float32Array(barCount);
-    const freqData = new Uint8Array(64);
+    const sampleCount = 128;
+    const timeData = new Uint8Array(sampleCount);
 
     const draw = (now: number) => {
       rafId = requestAnimationFrame(draw);
 
-      // Battery saver throttles visualizer refresh to ~18fps; Hi-Fi runs at full 60fps
-      const minInterval = hiFiActive ? 16 : 55;
+      const minInterval = hiFiActive ? 16 : 45;
       if (now - lastDraw < minInterval) return;
       lastDraw = now;
 
@@ -37,7 +35,10 @@ export function SpectrumVisualizer({
       const height = canvas.clientHeight;
       if (width === 0 || height === 0) return;
 
-      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
+      if (
+        canvas.width !== Math.floor(width * dpr) ||
+        canvas.height !== Math.floor(height * dpr)
+      ) {
         canvas.width = Math.floor(width * dpr);
         canvas.height = Math.floor(height * dpr);
       }
@@ -46,46 +47,51 @@ export function SpectrumVisualizer({
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);
 
+      const midY = height / 2;
+
+      // Subtle center reference line
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, midY);
+      ctx.lineTo(width, midY);
+      ctx.stroke();
+
       const analyser = audioEngine.getAnalyser();
       const streamingRemote = audioEngine.isStreamingRemote();
+      let hasWave = false;
+
       if (analyser && isPlaying && !streamingRemote) {
-        analyser.getByteFrequencyData(freqData);
-      } else {
-        freqData.fill(0);
+        analyser.getByteTimeDomainData(timeData);
+        hasWave = true;
       }
 
-      const gap = 3;
-      const barWidth = Math.max(2, (width - gap * (barCount - 1)) / barCount);
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = isPlaying ? '#F59E0B' : '#3F3F46';
+      ctx.beginPath();
 
-      for (let i = 0; i < barCount; i++) {
-        let raw = 0.04;
+      for (let i = 0; i < sampleCount; i++) {
+        const x = (i / (sampleCount - 1)) * width;
+        let norm = 0;
+
         if (isPlaying) {
           if (streamingRemote) {
-            const waveA = Math.sin(now * 0.0055 + i * 0.42);
-            const waveB = Math.cos(now * 0.0085 - i * 0.27);
-            raw = 0.24 + ((waveA + waveB) * 0.5 + 1) * 0.28;
-          } else {
-            const binIndex = Math.min(freqData.length - 1, Math.floor((i / barCount) * 42));
-            raw = freqData[binIndex] / 255;
+            norm =
+              Math.sin(now * 0.008 + i * 0.24) * 0.35 +
+              Math.sin(now * 0.015 - i * 0.13) * 0.18;
+          } else if (hasWave) {
+            norm = (timeData[i] - 128) / 128;
           }
         }
-        smoothBars[i] = smoothBars[i] * 0.72 + raw * 0.28;
 
-        const barH = Math.max(3, smoothBars[i] * (height - 6));
-        const x = i * (barWidth + gap);
-        const y = height - barH;
-
-        ctx.fillStyle = isPlaying
-          ? smoothBars[i] > 0.52
-            ? '#F59E0B'
-            : '#D97706'
-          : '#27272A';
-
-        ctx.beginPath();
-        ctx.roundRect(x, y, barWidth, barH, 2);
-        ctx.fill();
+        const y = midY + norm * (height * 0.42);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
       }
 
+      ctx.stroke();
       ctx.restore();
     };
 
@@ -94,10 +100,10 @@ export function SpectrumVisualizer({
   }, [isPlaying, hiFiActive]);
 
   return (
-    <div className="w-full h-16 flex items-end">
+    <div className="w-full h-16 rounded-xl bg-[#0D0F13] border border-white/6 px-2 flex items-center">
       <canvas
         ref={canvasRef}
-        aria-label="Live audio frequency spectrum"
+        aria-label="Audio oscilloscope"
         className="w-full h-full block"
       />
     </div>

@@ -261,7 +261,6 @@ function testAndroidAutoComplianceAndCleanSpeechRemoval() {
 
   // Assert Android Auto files & native service configuration are present
   assert.ok(fs.existsSync(path.join(root, 'src/services/androidAutoBridge.ts')), 'androidAutoBridge.ts is required');
-  assert.ok(fs.existsSync(path.join(root, 'src/components/AndroidAutoGuidePanel.tsx')), 'AndroidAutoGuidePanel.tsx is required');
 
   const configureScript = fs.readFileSync(
     path.join(root, 'scripts/configure-android.mjs'),

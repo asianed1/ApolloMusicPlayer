@@ -1,62 +1,23 @@
-import { useMemo, useState } from 'react';
-import {
-  BookOpen,
-  Headphones,
-  ListPlus,
-  Play,
-  Podcast,
-  Save,
-  Search,
-  Trash2,
-} from 'lucide-react';
-import { getBrowserCodecSupportMatrix } from '../services/codecEngine';
-import {
-  AudioFormat,
-  MediaCategory,
-  PodcastSubscription,
-  SavedPlaylist,
-  Track,
-} from '../types/audio';
-import { PodcastRadioManager } from './PodcastRadioManager';
-
-export type LibrarySectionTab = 'all' | 'music' | 'audiobook' | 'podcasts_radio';
+import { ChevronDown, ChevronUp, ListPlus, Play, Save, Trash2 } from 'lucide-react';
+import { SavedPlaylist, Track } from '../types/audio';
 
 interface LibraryAndPlaylistsProps {
   library: Track[];
-  podcasts: PodcastSubscription[];
-  radioStations: Track[];
-  resumePositions: Record<string, number>;
   currentTrackId: string | null;
-  queueIds: string[];
   activeQueueTracks: Track[];
+  currentTrackIndex: number;
   savedPlaylists: SavedPlaylist[];
   activeSavedPlaylistNumber: number | null;
-  initialCategoryTab?: LibrarySectionTab;
   onPlayTrack: (track: Track) => void;
+  onSelectQueueTrack: (idx: number) => void;
+  onMoveQueueItem: (idx: number, dir: 'up' | 'down') => void;
+  onRemoveQueueItem: (idx: number) => void;
   onAddToScratchQueue: (track: Track) => void;
   onSaveActivePlaylist: () => void;
-  onPlaySavedPlaylist: (playlistNumber: number, startTrackId?: string) => void;
-  onRequestErasePlaylist: (playlistNumber: number) => void;
+  onPlaySavedPlaylist: (playlistNumber: number) => void;
+  onDeletePlaylist: (playlistNumber: number) => void;
   onDeleteTrack: (track: Track) => void;
-  onUpdateTrackCategory: (trackId: string, category: MediaCategory) => void;
-  onSubscribePodcast: (feedUrl: string) => Promise<void>;
-  onRefreshPodcast: (feed: PodcastSubscription) => Promise<void>;
-  onRemovePodcast: (feedId: string) => void;
-  onAddRadioStation: (name: string, streamUrl: string, genre: string) => Promise<void>;
-  onRemoveRadioStation: (stationId: string) => void;
 }
-
-const FORMAT_FILTERS: Array<'ALL' | AudioFormat> = [
-  'ALL',
-  'M4B',
-  'FLAC',
-  'ALAC',
-  'WAV',
-  'AIFF',
-  'MP3',
-  'AAC',
-  'OGG',
-];
 
 function formatDuration(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -71,455 +32,231 @@ function formatDuration(sec: number): string {
 
 export function LibraryAndPlaylists({
   library,
-  podcasts,
-  radioStations,
-  resumePositions,
   currentTrackId,
-  queueIds,
   activeQueueTracks,
+  currentTrackIndex,
   savedPlaylists,
   activeSavedPlaylistNumber,
-  initialCategoryTab = 'music',
   onPlayTrack,
+  onSelectQueueTrack,
+  onMoveQueueItem,
+  onRemoveQueueItem,
   onAddToScratchQueue,
   onSaveActivePlaylist,
   onPlaySavedPlaylist,
-  onRequestErasePlaylist,
+  onDeletePlaylist,
   onDeleteTrack,
-  onUpdateTrackCategory,
-  onSubscribePodcast,
-  onRefreshPodcast,
-  onRemovePodcast,
-  onAddRadioStation,
-  onRemoveRadioStation,
 }: LibraryAndPlaylistsProps) {
-  const [categoryTab, setCategoryTab] = useState<LibrarySectionTab>(initialCategoryTab);
-  const [search, setSearch] = useState('');
-  const [formatFilter, setFormatFilter] = useState<'ALL' | AudioFormat>('ALL');
-  const codecMatrix = useMemo(() => getBrowserCodecSupportMatrix(), []);
-
-  const localAudioLibrary = useMemo(
-    () =>
-      library.filter(
-        (t) => t.sourceType === 'local-file' || t.sourceType === 'builtin-synth'
-      ),
-    [library]
+  const localSongs = library.filter(
+    (t) => t.sourceType === 'local-file' || t.sourceType === 'builtin-synth'
   );
-
-  const musicCount = useMemo(
-    () =>
-      localAudioLibrary.filter(
-        (t) => (t.mediaCategory ?? 'music') === 'music'
-      ).length,
-    [localAudioLibrary]
-  );
-
-  const audiobookCount = useMemo(
-    () =>
-      localAudioLibrary.filter(
-        (t) => (t.mediaCategory ?? 'music') === 'audiobook'
-      ).length,
-    [localAudioLibrary]
-  );
-
-  const podcastRadioCount = podcasts.length + radioStations.length;
-
-  const filteredTracks = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return localAudioLibrary.filter((t) => {
-      const cat = t.mediaCategory ?? 'music';
-      if (categoryTab === 'music' && cat !== 'music') return false;
-      if (categoryTab === 'audiobook' && cat !== 'audiobook') return false;
-      if (formatFilter !== 'ALL' && t.format !== formatFilter) return false;
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q) ||
-        t.genre.toLowerCase().includes(q) ||
-        t.format.toLowerCase().includes(q)
-      );
-    });
-  }, [localAudioLibrary, categoryTab, search, formatFilter]);
 
   return (
-    <div className="space-y-8">
-      {/* Category Separation Header */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/8 pb-4">
-        {(
-          [
-            {
-              id: 'music',
-              label: `Music (${musicCount})`,
-              icon: Headphones,
-            },
-            {
-              id: 'audiobook',
-              label: `Audiobooks (${audiobookCount})`,
-              icon: BookOpen,
-            },
-            {
-              id: 'podcasts_radio',
-              label: `Podcasts & Radio (${podcastRadioCount})`,
-              icon: Podcast,
-            },
-            {
-              id: 'all',
-              label: `All Local (${localAudioLibrary.length})`,
-              icon: Headphones,
-            },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = categoryTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setCategoryTab(tab.id)}
-              className={`min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                active
-                  ? 'bg-amber-500 text-zinc-950'
-                  : 'bg-[#14161A] text-zinc-300 hover:bg-[#1B1E24] border border-white/8'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+    <div className="space-y-6">
+      {/* Library */}
+      <section className="rounded-2xl bg-[#13151A] border border-white/8 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Library
+          </h2>
+          <span className="font-mono text-xs tabular-nums text-zinc-500">
+            {localSongs.length}
+          </span>
+        </div>
 
-      {/* Active Queue & Numbered Playlists (Shown on Music / All views so spoken-word stays cleanly separated) */}
-      {(categoryTab === 'music' || categoryTab === 'all') && (
-        <>
-          <section className="rounded-xl border border-white/10 bg-[#111317] p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold text-zinc-100">
-                  Current Playlist Queue
-                </h3>
-                <span className="font-mono text-xs tabular-nums text-amber-400">
-                  {activeQueueTracks.length}{' '}
-                  {activeQueueTracks.length === 1 ? 'item' : 'items'}
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400 truncate mt-0.5">
-                {activeQueueTracks.length > 0
-                  ? activeQueueTracks
-                      .map((t, idx) => `${idx + 1}. ${t.title}`)
-                      .join(' · ')
-                  : 'Tap + next to tracks below to assemble a playlist, then save it here.'}
-              </p>
-            </div>
+        {localSongs.length === 0 ? (
+          <p className="text-xs text-zinc-500 py-3 border-t border-white/8">
+            Tap Import Audio to add songs or audiobooks.
+          </p>
+        ) : (
+          <div className="divide-y divide-white/6 border-t border-white/8 max-h-72 overflow-y-auto">
+            {localSongs.map((track) => {
+              const isPlayingThis = currentTrackId === track.id;
+              return (
+                <div
+                  key={track.id}
+                  className="py-2 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPlayTrack(track)}
+                    className="flex-1 min-w-0 min-h-[40px] flex items-center justify-between gap-3 text-left"
+                  >
+                    <div className="min-w-0">
+                      <p
+                        className={`text-sm font-medium truncate ${
+                          isPlayingThis ? 'text-amber-400' : 'text-zinc-100 hover:text-amber-200'
+                        }`}
+                      >
+                        {track.title}
+                      </p>
+                      <p className="text-xs text-zinc-400 truncate">
+                        {track.artist}
+                      </p>
+                    </div>
+                    <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
+                      {track.format} · {formatDuration(track.durationSec)}
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onAddToScratchQueue(track)}
+                      aria-label={`Add ${track.title} to playlist`}
+                      className="min-h-[36px] min-w-[36px] rounded-lg bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center justify-center"
+                    >
+                      <ListPlus className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTrack(track)}
+                      aria-label={`Delete ${track.title}`}
+                      className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-rose-500/20 text-zinc-500 hover:text-rose-300 flex items-center justify-center"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Saved Playlists & Active Queue */}
+      <section className="rounded-2xl bg-[#13151A] border border-white/8 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Playlists
+          </h2>
+          {activeQueueTracks.length > 0 && (
             <button
               type="button"
               onClick={onSaveActivePlaylist}
-              disabled={activeQueueTracks.length === 0}
-              className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[32px] px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1"
             >
               <Save className="w-3.5 h-3.5" />
-              <span>Save Playlist</span>
+              <span>Save</span>
             </button>
-          </section>
+          )}
+        </div>
 
-          <section className="space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h3 className="text-base font-semibold text-zinc-100">
-                  Saved Numbered Playlists
-                </h3>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Tap Play below or ask Google Assistant: “Hey Google, play Playlist 1 on ApolloMusicPlayer”
-                </p>
-              </div>
-              <span className="font-mono text-xs tabular-nums text-zinc-400">
-                {savedPlaylists.length} saved
-              </span>
-            </div>
-
-            {savedPlaylists.length === 0 ? (
-              <div className="rounded-xl border border-white/8 bg-[#111317] p-5 text-sm text-zinc-400">
-                No saved playlists yet. Tap <span className="font-mono text-zinc-200">+</span> on tracks below to add them to the active queue, then tap{' '}
-                <span className="font-mono text-zinc-200">Save Playlist</span>.
-              </div>
-            ) : (
-              <div className="divide-y divide-white/8 border-y border-white/8">
-                {savedPlaylists.map((pl) => {
-                  const plTracks = pl.trackIds
-                    .map((id) => library.find((t) => t.id === id))
-                    .filter((t): t is Track => Boolean(t));
-                  const isActive = activeSavedPlaylistNumber === pl.number;
-
-                  return (
-                    <div key={pl.number} className="py-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-sm font-semibold tabular-nums text-amber-400">
-                              #{pl.number}
-                            </span>
-                            <span className="text-sm font-semibold text-zinc-100 truncate">
-                              {pl.name}
-                            </span>
-                            {isActive && (
-                              <span className="text-xs font-mono text-amber-400">
-                                · Active
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-zinc-400 mt-0.5 font-mono tabular-nums">
-                            {plTracks.length}{' '}
-                            {plTracks.length === 1 ? 'track' : 'tracks'}
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => onPlaySavedPlaylist(pl.number)}
-                            className="min-h-[44px] px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                          >
-                            <Play className="w-3.5 h-3.5 fill-current" />
-                            <span>Play {pl.number}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onRequestErasePlaylist(pl.number)}
-                            aria-label={`Erase playlist ${pl.number}`}
-                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg bg-white/6 hover:bg-rose-500/20 text-zinc-300 hover:text-rose-300 transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-400">
-                        {plTracks.map((trk, i) => (
-                          <button
-                            key={`${pl.number}-${trk.id}-${i}`}
-                            type="button"
-                            onClick={() => onPlaySavedPlaylist(pl.number, trk.id)}
-                            className="hover:text-amber-300 transition-colors text-left"
-                          >
-                            <span className="font-mono text-zinc-500 mr-1">
-                              {i + 1}.
-                            </span>
-                            {trk.title}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </>
-      )}
-
-      {/* Podcasts & Internet Radio View */}
-      {categoryTab === 'podcasts_radio' && (
-        <PodcastRadioManager
-          podcasts={podcasts}
-          radioStations={radioStations}
-          currentTrackId={currentTrackId}
-          resumePositions={resumePositions}
-          onSubscribePodcast={onSubscribePodcast}
-          onRefreshPodcast={onRefreshPodcast}
-          onRemovePodcast={onRemovePodcast}
-          onAddRadioStation={onAddRadioStation}
-          onRemoveRadioStation={onRemoveRadioStation}
-          onPlayTrack={onPlayTrack}
-          onAddToQueue={onAddToScratchQueue}
-        />
-      )}
-
-      {/* Multi-Format Local Library (Music / Audiobooks / All) */}
-      {categoryTab !== 'podcasts_radio' && (
-        <section className="space-y-4">
-          <div>
-            <h3 className="text-base font-semibold text-zinc-100">
-              {categoryTab === 'audiobook'
-                ? 'Audiobooks Shelf'
-                : categoryTab === 'music'
-                  ? 'Music Library'
-                  : 'All Local Audio Files'}
-            </h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              {categoryTab === 'audiobook'
-                ? 'Supports DRM-free .m4b chapters and .mp3/.m4a/.ogg audiobooks with automatic position resume.'
-                : 'Supports .flac, .alac, .wav, .aiff, .m4b, .mp3, .aac, .ogg/.opus · Reclassify files between Music & Audiobooks anytime.'}
-            </p>
-          </div>
-
-          {/* Search & Format Filter Tabs */}
-          <div className="space-y-2.5">
-            <div className="relative">
-              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter by title, author/artist, album, or codec..."
-                className="w-full h-11 pl-9 pr-3 rounded-lg bg-[#14161A] border border-white/10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
-              />
-            </div>
-
-            <div className="flex items-center gap-1 overflow-x-auto pb-1">
-              {FORMAT_FILTERS.map((fmt) => (
-                <button
-                  key={fmt}
-                  type="button"
-                  onClick={() => setFormatFilter(fmt)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-mono transition-colors whitespace-nowrap shrink-0 ${
-                    formatFilter === fmt
-                      ? 'bg-amber-500 text-zinc-950 font-semibold'
-                      : 'bg-[#14161A] text-zinc-400 hover:text-zinc-100'
-                  }`}
+        {/* Saved Numbered Playlists */}
+        {savedPlaylists.length > 0 && (
+          <div className="divide-y divide-white/6 border-t border-white/8">
+            {savedPlaylists.map((pl) => {
+              const isActive = activeSavedPlaylistNumber === pl.number;
+              return (
+                <div
+                  key={pl.number}
+                  className="py-2 flex items-center justify-between gap-2"
                 >
-                  {fmt}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Track Rows */}
-          {filteredTracks.length === 0 ? (
-            <div className="py-8 text-center text-sm text-zinc-400 border-y border-white/8">
-              <p>
-                {localAudioLibrary.length === 0
-                  ? 'No audio files imported yet. Tap Import Audio in the top bar to add .m4b, .flac, .alac, .wav, .aiff, .mp3, .aac, or .ogg files.'
-                  : `No items in ${
-                      categoryTab === 'audiobook' ? 'Audiobooks' : 'this view'
-                    } match your filter.`}
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/6 border-y border-white/8">
-              {filteredTracks.map((track) => {
-                const isPlayingThis = currentTrackId === track.id;
-                const inQueue = queueIds.includes(track.id);
-                const category = track.mediaCategory ?? 'music';
-                const savedPos = resumePositions[track.id];
-                const chapterCount = track.chapters?.length ?? 0;
-
-                return (
-                  <div
-                    key={track.id}
-                    className="py-2.5 flex items-center justify-between gap-3"
+                  <button
+                    type="button"
+                    onClick={() => onPlaySavedPlaylist(pl.number)}
+                    className="flex-1 min-w-0 text-left flex items-center gap-2"
                   >
+                    <span className="font-mono text-xs text-amber-400 shrink-0">
+                      #{pl.number}
+                    </span>
+                    <span
+                      className={`text-sm font-medium truncate ${
+                        isActive ? 'text-amber-300' : 'text-zinc-100'
+                      }`}
+                    >
+                      {pl.name}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onPlayTrack(track)}
-                      className="flex-1 min-w-0 min-h-[48px] flex items-center gap-3 text-left group"
+                      onClick={() => onPlaySavedPlaylist(pl.number)}
+                      aria-label={`Play playlist ${pl.number}`}
+                      className="min-h-[34px] min-w-[34px] rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 flex items-center justify-center"
                     >
-                      {track.coverUrl ? (
-                        <img
-                          src={track.coverUrl}
-                          alt={track.title}
-                          referrerPolicy="no-referrer"
-                          className="w-11 h-11 rounded-lg object-cover shrink-0 bg-zinc-900"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-lg bg-[#181B20] border border-white/8 flex items-center justify-center font-mono text-[10px] text-amber-400 shrink-0">
-                          {track.format}
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p
-                          className={`text-sm font-medium truncate transition-colors ${
-                            isPlayingThis
-                              ? 'text-amber-400'
-                              : 'text-zinc-100 group-hover:text-amber-200'
-                          }`}
-                        >
-                          {track.title}
-                        </p>
-                        <p className="text-xs text-zinc-400 truncate mt-0.5">
-                          {track.artist}
-                          {chapterCount > 0 ? ` · ${chapterCount} ch` : ''}
-                          {savedPos && savedPos > 5 && category !== 'music'
-                            ? ` · Resume ${formatDuration(savedPos)}`
-                            : ''}
-                          {' · '}
-                          <span className="font-mono text-[11px] tabular-nums">
-                            {track.format} {track.bitDepth}-bit/
-                            {(track.sampleRate / 1000).toFixed(1)}kHz
-                          </span>
-                        </p>
-                      </div>
+                      <Play className="w-3.5 h-3.5 fill-current" />
                     </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="hidden sm:inline font-mono text-xs tabular-nums text-zinc-400 mr-1">
-                        {formatDuration(track.durationSec)}
-                      </span>
-                      <select
-                        aria-label={`Category for ${track.title}`}
-                        value={category}
-                        onChange={(e) =>
-                          onUpdateTrackCategory(
-                            track.id,
-                            e.target.value as MediaCategory
-                          )
-                        }
-                        className="h-9 px-2 rounded-lg bg-[#14161A] border border-white/10 text-[11px] text-zinc-300 focus:outline-none focus:border-amber-500"
-                      >
-                        <option value="music">Music</option>
-                        <option value="audiobook">Audiobook</option>
-                        <option value="podcast">Podcast</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => onAddToScratchQueue(track)}
-                        aria-label={`Add ${track.title} to active playlist`}
-                        className={`min-h-[40px] min-w-[40px] px-2 rounded-lg flex items-center justify-center gap-1 text-xs font-medium transition-colors ${
-                          inQueue
-                            ? 'bg-amber-500/15 text-amber-300'
-                            : 'bg-white/5 hover:bg-white/10 text-zinc-300'
-                        }`}
-                      >
-                        <ListPlus className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteTrack(track)}
-                        aria-label={`Delete ${track.title} from library`}
-                        className="min-h-[40px] min-w-[40px] rounded-lg bg-white/5 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-300 flex items-center justify-center transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeletePlaylist(pl.number)}
+                      aria-label={`Delete playlist ${pl.number}`}
+                      className="min-h-[34px] min-w-[34px] rounded-lg hover:bg-rose-500/20 text-zinc-500 hover:text-rose-300 flex items-center justify-center"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
-      {/* Codec Decoder Support Matrix */}
-      <section className="space-y-3">
-        <h4 className="text-sm font-semibold text-zinc-200">
-          Resident Codec & Decoder Pipeline
-        </h4>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-          {codecMatrix.map((c) => (
-            <div
-              key={c.format}
-              className="p-3 rounded-xl bg-[#111317] border border-white/8 space-y-1"
-            >
-              <div className="font-mono font-semibold text-zinc-100">
-                {c.format}
-              </div>
-              <div className="text-zinc-400">{c.extension}</div>
-              <div className="font-mono text-[11px] text-amber-400">
-                {c.supported}
-              </div>
-            </div>
-          ))}
-        </div>
+        {/* Current Queue */}
+        {activeQueueTracks.length > 0 && (
+          <div className="divide-y divide-white/6 border-t border-white/8 max-h-52 overflow-y-auto">
+            {activeQueueTracks.map((trk, idx) => {
+              const isCurrent = idx === currentTrackIndex;
+              return (
+                <div
+                  key={`${trk.id}-${idx}`}
+                  className="py-1.5 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectQueueTrack(idx)}
+                    className="flex-1 min-w-0 text-left flex items-center gap-2"
+                  >
+                    <span className="font-mono text-xs text-zinc-500 w-4 shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <span
+                      className={`text-xs truncate ${
+                        isCurrent ? 'text-amber-300 font-semibold' : 'text-zinc-300'
+                      }`}
+                    >
+                      {trk.title}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => onMoveQueueItem(idx, 'up')}
+                      aria-label={`Move ${trk.title} up`}
+                      className="min-h-[30px] min-w-[28px] rounded hover:bg-white/10 disabled:opacity-25 flex items-center justify-center text-zinc-400"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === activeQueueTracks.length - 1}
+                      onClick={() => onMoveQueueItem(idx, 'down')}
+                      aria-label={`Move ${trk.title} down`}
+                      className="min-h-[30px] min-w-[28px] rounded hover:bg-white/10 disabled:opacity-25 flex items-center justify-center text-zinc-400"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQueueItem(idx)}
+                      aria-label={`Remove ${trk.title}`}
+                      className="min-h-[30px] min-w-[28px] rounded hover:bg-rose-500/20 flex items-center justify-center text-zinc-500 hover:text-rose-300"
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {savedPlaylists.length === 0 && activeQueueTracks.length === 0 && (
+          <p className="text-xs text-zinc-500 py-2 border-t border-white/8">
+            No saved playlists yet.
+          </p>
+        )}
       </section>
     </div>
   );
