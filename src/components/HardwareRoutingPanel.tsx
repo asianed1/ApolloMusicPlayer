@@ -6,21 +6,25 @@ interface HardwareRoutingPanelProps {
   routes: OutputRoute[];
   activeRoute: OutputRoute;
   onSelectOutput: (id: OutputDeviceType) => void;
+  outputNotice?: string | null;
   eq: EqBands;
   onChangeEq: (eq: EqBands) => void;
+  preampDb: number;
+  onChangePreampDb: (db: number) => void;
+  onMaxPhoneVolume?: () => void;
 }
 
 function OutputIcon({ id }: { id: OutputDeviceType }) {
   switch (id) {
     case 'headphone_jack':
-      return <Headphones className="w-4 h-4" />;
+      return <Headphones className="w-4 h-4 shrink-0" />;
     case 'usb_c':
-      return <Usb className="w-4 h-4" />;
+      return <Usb className="w-4 h-4 shrink-0" />;
     case 'bluetooth':
-      return <Bluetooth className="w-4 h-4" />;
+      return <Bluetooth className="w-4 h-4 shrink-0" />;
     case 'device_speaker':
     default:
-      return <Smartphone className="w-4 h-4" />;
+      return <Smartphone className="w-4 h-4 shrink-0" />;
   }
 }
 
@@ -35,8 +39,12 @@ export function HardwareRoutingPanel({
   routes,
   activeRoute,
   onSelectOutput,
+  outputNotice,
   eq,
   onChangeEq,
+  preampDb,
+  onChangePreampDb,
+  onMaxPhoneVolume,
 }: HardwareRoutingPanelProps) {
   const orderedIds: OutputDeviceType[] = [
     'device_speaker',
@@ -45,11 +53,11 @@ export function HardwareRoutingPanel({
     'usb_c',
   ];
 
-  const isFlat = eq.bass === 0 && eq.mid === 0 && eq.treble === 0;
+  const isFlat = eq.bass === 0 && eq.mid === 0 && eq.treble === 0 && preampDb === 0;
 
   return (
     <div className="space-y-5">
-      {/* Tone: Bass / Midrange / Treble */}
+      {/* Tone: Bass / Midrange / Treble + Preamp */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
@@ -58,7 +66,10 @@ export function HardwareRoutingPanel({
           {!isFlat && (
             <button
               type="button"
-              onClick={() => onChangeEq({ bass: 0, mid: 0, treble: 0 })}
+              onClick={() => {
+                onChangeEq({ bass: 0, mid: 0, treble: 0 });
+                onChangePreampDb(0);
+              }}
               className="text-xs text-amber-400 hover:underline"
             >
               Reset
@@ -96,13 +107,50 @@ export function HardwareRoutingPanel({
             </div>
           ))}
         </div>
+
+        <div className="pt-1 space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-zinc-300">Preamp Boost</span>
+            <span className="font-mono tabular-nums text-amber-400">
+              +{preampDb} dB
+            </span>
+          </div>
+          <input
+            type="range"
+            aria-label="Preamp Boost"
+            min={0}
+            max={12}
+            step={1}
+            value={preampDb}
+            onChange={(e) => onChangePreampDb(Number(e.target.value))}
+            className="apollo-range w-full bg-white/10 rounded-full h-1"
+          />
+        </div>
       </section>
 
       {/* Output: Speaker / Headphone Jack / Bluetooth / USB-C */}
       <section className="space-y-2.5 pt-2 border-t border-white/8">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-          Output
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            Output
+          </h3>
+          <div className="flex items-center gap-3 min-w-0">
+            {activeRoute.sublabel && activeRoute.sinkId && activeRoute.sinkId !== 'default' && (
+              <span className="text-[11px] text-zinc-400 truncate max-w-[160px]">
+                {activeRoute.sublabel}
+              </span>
+            )}
+            {onMaxPhoneVolume && (
+              <button
+                type="button"
+                onClick={onMaxPhoneVolume}
+                className="text-xs text-amber-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                Max Phone Vol
+              </button>
+            )}
+          </div>
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {orderedIds
             .map((id) => routes.find((r) => r.id === id))
@@ -121,12 +169,23 @@ export function HardwareRoutingPanel({
                   }`}
                 >
                   <OutputIcon id={route.id} />
-                  <span>{OUTPUT_LABELS[route.id]}</span>
+                  <span className="truncate">{OUTPUT_LABELS[route.id]}</span>
+                  {route.connected && !isSelected && (
+                    <span
+                      aria-hidden="true"
+                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                    />
+                  )}
                 </button>
               );
             })}
         </div>
+        {outputNotice && (
+          <p className="text-xs text-amber-300/90">{outputNotice}</p>
+        )}
       </section>
     </div>
   );
 }
+
+

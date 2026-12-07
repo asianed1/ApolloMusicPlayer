@@ -1,10 +1,34 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
+  OutputDeviceType,
   PodcastSubscription,
   SavedPlaylist,
   Track,
 } from '../types/audio';
 import { episodeToTrack, validateSafeMediaUrl } from './mediaFeedService';
+
+export interface NativeAudioOutputInfo {
+  id: OutputDeviceType;
+  connected: boolean;
+  label: string;
+}
+
+export interface NativeAudioOutputsSnapshot {
+  preferredRouteId: OutputDeviceType;
+  outputs: NativeAudioOutputInfo[];
+}
+
+export interface NativeSelectAudioOutputResult {
+  selectedRouteId: OutputDeviceType;
+  connected: boolean;
+  label: string;
+  actionTaken:
+    | 'applied'
+    | 'applied_and_panel_opened'
+    | 'opened_bluetooth_settings'
+    | 'not_connected';
+  outputs: NativeAudioOutputInfo[];
+}
 
 interface ApolloAutoPluginInterface {
   syncTrackFile(options: {
@@ -25,9 +49,23 @@ interface ApolloAutoPluginInterface {
   }): Promise<void>;
   getResumePositions(): Promise<{ positionsJson: string }>;
   getStatus(): Promise<{ connected: boolean }>;
+  getAudioOutputs(): Promise<NativeAudioOutputsSnapshot>;
+  selectAudioOutput(options: {
+    routeId: OutputDeviceType;
+  }): Promise<NativeSelectAudioOutputResult>;
+  getMediaVolume(): Promise<{ current: number; max: number; ratio: number }>;
+  setMediaVolume(options: {
+    ratio: number;
+    showUi?: boolean;
+  }): Promise<{ current: number; max: number; ratio: number }>;
+  setPreampDb(options: { preampDb: number }): Promise<{ preampDb: number }>;
   addListener(
     eventName: 'androidAutoConnectionChanged',
     listenerFunc: (data: { connected: boolean }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'audioOutputsChanged',
+    listenerFunc: (data: NativeAudioOutputsSnapshot) => void
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -209,3 +247,82 @@ export async function subscribeAndroidAutoStatus(
     }
   };
 }
+
+export async function getNativeAudioOutputs(): Promise<NativeAudioOutputsSnapshot | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await ApolloAuto.getAudioOutputs();
+  } catch {
+    return null;
+  }
+}
+
+export async function selectNativeAudioOutput(
+  routeId: OutputDeviceType
+): Promise<NativeSelectAudioOutputResult | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await ApolloAuto.selectAudioOutput({ routeId });
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeNativeAudioOutputs(
+  onChange: (snapshot: NativeAudioOutputsSnapshot) => void
+): Promise<() => void> {
+  if (!isNativeAndroid()) return () => {};
+  let handle: { remove: () => Promise<void> } | null = null;
+
+  try {
+    const initial = await ApolloAuto.getAudioOutputs();
+    if (initial) onChange(initial);
+    handle = await ApolloAuto.addListener('audioOutputsChanged', (snapshot) => {
+      if (snapshot) onChange(snapshot);
+    });
+  } catch {
+    // ignore when plugin isn't mounted
+  }
+
+  return () => {
+    if (handle) {
+      void handle.remove().catch(() => {});
+    }
+  };
+}
+
+export async function getNativeMediaVolume(): Promise<{
+  current: number;
+  max: number;
+  ratio: number;
+} | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await ApolloAuto.getMediaVolume();
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativeMediaVolume(
+  ratio: number,
+  showUi = false
+): Promise<{ current: number; max: number; ratio: number } | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await ApolloAuto.setMediaVolume({ ratio, showUi });
+  } catch {
+    return null;
+  }
+}
+
+export async function setNativePreampDb(preampDb: number): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await ApolloAuto.setPreampDb({ preampDb });
+  } catch {
+    // ignore
+  }
+}
+
+

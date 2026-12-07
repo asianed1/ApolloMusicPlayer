@@ -136,6 +136,8 @@ export const EQ_PRESETS: Record<
 class ApolloAudioEngine {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private preampGain: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private midFilter: BiquadFilterNode | null = null;
@@ -155,9 +157,11 @@ class ApolloAudioEngine {
   private currentTrack: Track | null = null;
   private isPlaying = false;
   private currentTimeSec = 0;
-  private volume = 0.82;
+  private volume = 1.0;
+  private preampDb = 0;
   private playbackSpeed = 1.0;
   private hiFiEnabled = true;
+  private outputSinkId = 'default';
 
   private onTimeUpdateCb?: (timeSec: number) => void;
   private onEndedCb?: () => void;
@@ -188,6 +192,16 @@ class ApolloAudioEngine {
       this.hifiLimiterFilter.type = 'lowpass';
       this.hifiLimiterFilter.frequency.value = 22000;
 
+      this.preampGain = this.ctx.createGain();
+      this.preampGain.gain.value = Math.pow(10, this.preampDb / 20);
+
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -2;
+      this.limiter.knee.value = 6;
+      this.limiter.ratio.value = 12;
+      this.limiter.attack.value = 0.002;
+      this.limiter.release.value = 0.12;
+
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.volume;
 
@@ -198,9 +212,15 @@ class ApolloAudioEngine {
       this.bassFilter.connect(this.midFilter);
       this.midFilter.connect(this.trebleFilter);
       this.trebleFilter.connect(this.hifiLimiterFilter);
-      this.hifiLimiterFilter.connect(this.masterGain);
+      this.hifiLimiterFilter.connect(this.preampGain);
+      this.preampGain.connect(this.limiter);
+      this.limiter.connect(this.masterGain);
       this.masterGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
+
+      if (this.outputSinkId && this.outputSinkId !== 'default') {
+        void this.applySinkToTarget(this.ctx, this.outputSinkId);
+      }
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -248,6 +268,18 @@ class ApolloAudioEngine {
     }
     if (this.remoteAudio) {
       this.remoteAudio.volume = this.volume;
+    }
+  }
+
+  public setPreampDb(db: number) {
+    const clamped = Math.max(0, Math.min(12, db));
+    this.preampDb = clamped;
+    if (this.preampGain && this.ctx) {
+      this.preampGain.gain.setTargetAtTime(
+        Math.pow(10, clamped / 20),
+        this.ctx.currentTime,
+        0.04
+      );
     }
   }
 
@@ -306,24 +338,28 @@ class ApolloAudioEngine {
     }
   }
 
-  public async setOutputSinkId(sinkId?: string) {
-    if (!sinkId) return;
+  private async applySinkToTarget(target: unknown, sinkId: string): Promise<boolean> {
+    if (!target) return false;
     try {
-      const ctxAny = this.ctx as unknown as { setSinkId?: (id: string) => Promise<void> } | null;
-      if (ctxAny && typeof ctxAny.setSinkId === 'function') {
-        await ctxAny.setSinkId(sinkId);
-      }
-      for (const el of [this.htmlAudio, this.remoteAudio]) {
-        if (el) {
-          const elAny = el as unknown as { setSinkId?: (id: string) => Promise<void> };
-          if (typeof elAny.setSinkId === 'function') {
-            await elAny.setSinkId(sinkId);
-          }
-        }
+      const anyTarget = target as { setSinkId?: (id: string) => Promise<void> };
+      if (typeof anyTarget.setSinkId === 'function') {
+        await anyTarget.setSinkId(sinkId);
+        return true;
       }
     } catch {
       // Ignore gracefully when browser blocks sinkId selection
     }
+    return false;
+  }
+
+  public async setOutputSinkId(sinkId?: string): Promise<boolean> {
+    const resolved = sinkId && sinkId.trim() ? sinkId : 'default';
+    this.outputSinkId = resolved;
+    let applied = false;
+    if (await this.applySinkToTarget(this.ctx, resolved)) applied = true;
+    if (await this.applySinkToTarget(this.htmlAudio, resolved)) applied = true;
+    if (await this.applySinkToTarget(this.remoteAudio, resolved)) applied = true;
+    return applied;
   }
 
   public loadTrack(track: Track, startAtSec = 0) {
@@ -449,6 +485,9 @@ class ApolloAudioEngine {
       this.htmlAudio.crossOrigin = 'anonymous';
       this.mediaElementSource = ctx.createMediaElementSource(this.htmlAudio);
       this.mediaElementSource.connect(this.bassFilter);
+      if (this.outputSinkId && this.outputSinkId !== 'default') {
+        void this.applySinkToTarget(this.htmlAudio, this.outputSinkId);
+      }
     }
 
     const audio = this.htmlAudio;
@@ -493,6 +532,9 @@ class ApolloAudioEngine {
     if (!this.remoteAudio) {
       this.remoteAudio = new Audio();
       this.remoteAudio.preload = 'metadata';
+      if (this.outputSinkId && this.outputSinkId !== 'default') {
+        void this.applySinkToTarget(this.remoteAudio, this.outputSinkId);
+      }
     }
 
     const audio = this.remoteAudio;

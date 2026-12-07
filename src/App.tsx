@@ -17,8 +17,15 @@ import { SpectrumVisualizer } from './components/SpectrumVisualizer';
 import { BUILTIN_TRACKS, DEFAULT_OUTPUT_ROUTES } from './data/library';
 import {
   deleteNativeTrackFromAndroidAuto,
+  getNativeMediaVolume,
   getNativeSyncedTrackIds,
   getResumePositionsFromAndroidAuto,
+  isNativeAndroid,
+  NativeAudioOutputsSnapshot,
+  selectNativeAudioOutput,
+  setNativeMediaVolume,
+  setNativePreampDb,
+  subscribeNativeAudioOutputs,
   syncCatalogToAndroidAuto,
   syncTrackBlobToAndroidAuto,
 } from './services/androidAutoBridge';
@@ -44,6 +51,8 @@ import {
   saveResumePositions,
 } from './services/localLibraryStore';
 import {
+  probeBrowserAudioOutputs,
+  promptBrowserAudioOutput,
   resolveActiveOutputRoute,
   subscribeBatteryStatus,
 } from './services/hardwareService';
@@ -59,6 +68,7 @@ import {
 const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 const STORAGE_PLAYLISTS_KEY = 'apollo_saved_playlists_v1';
 const STORAGE_QUEUE_KEY = 'apollo_active_queue_v1';
+const STORAGE_PREAMP_KEY = 'apollo_preamp_db_v1';
 
 function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -131,13 +141,14 @@ export default function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
-  const [volume, setVolume] = useState(0.82);
+  const [volume, setVolume] = useState(1.0);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(() => loadPlaybackSpeed());
   const [resumePositions, setResumePositions] = useState<Record<string, number>>(() =>
     loadResumePositions()
   );
 
   const [routes, setRoutes] = useState<OutputRoute[]>(DEFAULT_OUTPUT_ROUTES);
+  const [outputNotice, setOutputNotice] = useState<string | null>(null);
   const [battery, setBattery] = useState<BatteryState>({
     level: 86,
     charging: false,
@@ -145,12 +156,25 @@ export default function App() {
     simulatedOverride: false,
   });
   const [eq, setEq] = useState<EqBands>({ bass: 0, mid: 0, treble: 0 });
+  const [preampDb, setPreampDb] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_PREAMP_KEY);
+      if (saved !== null) {
+        const parsed = Number(saved);
+        if (Number.isFinite(parsed)) return Math.max(0, Math.min(12, parsed));
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
 
   const currentTimeRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeQueueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(0);
   const resumePositionsRef = useRef<Record<string, number>>(resumePositions);
+  const routesRef = useRef<OutputRoute[]>(routes);
 
   const activeQueue = useMemo(
     () =>
@@ -175,6 +199,10 @@ export default function App() {
   useEffect(() => {
     currentTimeRef.current = currentTimeSec;
   }, [currentTimeSec]);
+
+  useEffect(() => {
+    routesRef.current = routes;
+  }, [routes]);
 
   useEffect(() => {
     resumePositionsRef.current = resumePositions;
@@ -325,11 +353,106 @@ export default function App() {
   useEffect(() => {
     audioEngine.setHiFiMode(hiFiActive);
     audioEngine.setEq(eq);
-  }, [hiFiActive, eq]);
+  }, [hiFiActive, eq, isPlaying]);
 
   useEffect(() => {
-    void audioEngine.setOutputSinkId(activeRoute.sinkId);
+    audioEngine.setPreampDb(preampDb);
+    void setNativePreampDb(preampDb);
+  }, [preampDb]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) {
+      void audioEngine.setOutputSinkId(activeRoute.sinkId);
+    }
+    if (activeRoute.id === 'bluetooth') {
+      try {
+        if (localStorage.getItem(STORAGE_PREAMP_KEY) === null) {
+          setPreampDb(6);
+        }
+      } catch {
+        // ignore
+      }
+    }
   }, [activeRoute]);
+
+  useEffect(() => {
+    const mergeNativeSnapshot = (snapshot: NativeAudioOutputsSnapshot) => {
+      setRoutes((prev) => {
+        const order: OutputDeviceType[] = [
+          snapshot.preferredRouteId,
+          'headphone_jack',
+          'usb_c',
+          'bluetooth',
+          'device_speaker',
+        ].filter((id, idx, arr) => arr.indexOf(id) === idx) as OutputDeviceType[];
+
+        return prev.map((r) => {
+          const match = snapshot.outputs.find((o) => o.id === r.id);
+          const priorityIdx = order.indexOf(r.id);
+          return {
+            ...r,
+            connected: match ? match.connected : r.id === 'device_speaker',
+            sublabel: match?.label ? match.label : r.sublabel,
+            priority: priorityIdx >= 0 ? priorityIdx + 1 : r.priority,
+          };
+        });
+      });
+    };
+
+    if (isNativeAndroid()) {
+      let cleanup = () => {};
+      void subscribeNativeAudioOutputs((snapshot) => {
+        mergeNativeSnapshot(snapshot);
+        const btConnected = snapshot.outputs?.some(
+          (o) => o.id === 'bluetooth' && o.connected
+        );
+        if (btConnected) {
+          try {
+            if (localStorage.getItem(STORAGE_PREAMP_KEY) === null) {
+              setPreampDb(6);
+            }
+          } catch {
+            // ignore
+          }
+          void getNativeMediaVolume().then((vol) => {
+            if (vol && vol.ratio < 0.85) {
+              void setNativeMediaVolume(1.0, false);
+            }
+          });
+        }
+      }).then((fn) => {
+        cleanup = fn;
+      });
+      return () => cleanup();
+    }
+
+    let active = true;
+    const refreshBrowserOutputs = async () => {
+      const res = await probeBrowserAudioOutputs(routesRef.current);
+      if (!active) return;
+      setRoutes((prev) =>
+        prev.map((r) => {
+          const probed = res.routes.find((p) => p.id === r.id);
+          if (!probed) return r;
+          return {
+            ...r,
+            connected: probed.connected,
+            sinkId: probed.sinkId,
+            sublabel: probed.sublabel,
+          };
+        })
+      );
+    };
+
+    void refreshBrowserOutputs();
+    const mediaDevices =
+      typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    mediaDevices?.addEventListener?.('devicechange', refreshBrowserOutputs);
+    return () => {
+      active = false;
+      mediaDevices?.removeEventListener?.('devicechange', refreshBrowserOutputs);
+    };
+  }, []);
 
   const lastSavedBucketRef = useRef(-1);
 
@@ -637,6 +760,42 @@ export default function App() {
     setActiveSavedPlaylistNumber(nextNum);
   };
 
+  const handleAddTrackToSavedPlaylist = (playlistNumber: number, track: Track) => {
+    setSavedPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.number !== playlistNumber) return pl;
+        const nextIds = [...pl.trackIds, track.id];
+        const firstTrack = fullLibrary.find((t) => t.id === nextIds[0]);
+        const baseTitle = firstTrack?.title ?? track.title;
+        return {
+          ...pl,
+          name:
+            nextIds.length === 1
+              ? baseTitle
+              : `${baseTitle} + ${nextIds.length - 1}`,
+          trackIds: nextIds,
+        };
+      })
+    );
+    if (activeSavedPlaylistNumber === playlistNumber) {
+      setQueueIds((prev) => [...prev, track.id]);
+    }
+  };
+
+  const handleCreatePlaylistWithTrack = (track: Track) => {
+    const nextNum =
+      savedPlaylists.length === 0
+        ? 1
+        : Math.max(...savedPlaylists.map((p) => p.number)) + 1;
+    const saved: SavedPlaylist = {
+      number: nextNum,
+      name: track.title,
+      trackIds: [track.id],
+      createdAt: Date.now(),
+    };
+    setSavedPlaylists((prev) => [...prev, saved]);
+  };
+
   const handlePlaySavedPlaylist = (playlistNumber: number) => {
     const pl = savedPlaylists.find((p) => p.number === playlistNumber);
     if (!pl) return;
@@ -780,19 +939,153 @@ export default function App() {
     ]
   );
 
-  const handleSelectOutput = (selectedId: OutputDeviceType) => {
-    setRoutes((prev) =>
-      prev.map((r) => {
-        if (r.id === selectedId) {
-          return { ...r, connected: true, priority: 1 };
+  const prioritizeSelectedRoute = (
+    sourceRoutes: OutputRoute[],
+    selectedId: OutputDeviceType,
+    overrides?: Partial<OutputRoute>
+  ): OutputRoute[] => {
+    const others = sourceRoutes.filter((r) => r.id !== selectedId);
+    return sourceRoutes.map((r) => {
+      if (r.id === selectedId) {
+        return { ...r, ...overrides, priority: 1 };
+      }
+      const otherIdx = others.findIndex((o) => o.id === r.id);
+      return { ...r, priority: otherIdx + 2 };
+    });
+  };
+
+  const handleSelectOutput = async (selectedId: OutputDeviceType) => {
+    const outputLabels: Record<OutputDeviceType, string> = {
+      device_speaker: 'Speaker',
+      headphone_jack: 'Headphone Jack',
+      bluetooth: 'Bluetooth',
+      usb_c: 'USB-C',
+    };
+
+    if (isNativeAndroid()) {
+      const res = await selectNativeAudioOutput(selectedId);
+      if (!res) {
+        setRoutes((prev) => prioritizeSelectedRoute(prev, selectedId));
+        return;
+      }
+
+      setRoutes((prev) => {
+        const merged = prev.map((r) => {
+          const match = res.outputs?.find((o) => o.id === r.id);
+          return match
+            ? {
+                ...r,
+                connected: match.connected,
+                sublabel: match.label ? match.label : r.sublabel,
+              }
+            : r;
+        });
+        return res.connected
+          ? prioritizeSelectedRoute(merged, selectedId, { connected: true })
+          : merged;
+      });
+
+      if (res.connected) {
+        if (res.actionTaken === 'applied_and_panel_opened') {
+          setOutputNotice(
+            `Switched to ${res.label || outputLabels[selectedId]} — confirm in system panel if external audio stays active`
+          );
+        } else {
+          setOutputNotice(`Output: ${res.label || outputLabels[selectedId]}`);
         }
-        return {
-          ...r,
-          connected: r.id === 'device_speaker',
-          priority: r.id === 'device_speaker' ? 4 : 2,
-        };
-      })
-    );
+      } else if (res.actionTaken === 'opened_bluetooth_settings') {
+        setOutputNotice('Bluetooth not connected — opened Bluetooth Settings');
+      } else if (selectedId === 'headphone_jack') {
+        setOutputNotice('Plug headphones into the headphone jack first');
+      } else if (selectedId === 'usb_c') {
+        setOutputNotice('Plug in a USB-C audio adapter or DAC first');
+      } else {
+        setOutputNotice('No Bluetooth audio device connected — enable in Settings');
+      }
+      return;
+    }
+
+    // Desktop / Web Browser routing
+    const { routes: probedRoutes } = await probeBrowserAudioOutputs(routes);
+    const matched = probedRoutes.find((r) => r.id === selectedId);
+
+    if (selectedId === 'device_speaker') {
+      const applied = await audioEngine.setOutputSinkId('default');
+      setRoutes(
+        prioritizeSelectedRoute(probedRoutes, 'device_speaker', {
+          connected: true,
+          sinkId: 'default',
+        })
+      );
+      setOutputNotice(
+        applied
+          ? 'Output: Speaker'
+          : 'Selected Speaker (confirm in browser or OS sound settings)'
+      );
+      return;
+    }
+
+    if (matched?.connected && matched.sinkId) {
+      const applied = await audioEngine.setOutputSinkId(matched.sinkId);
+      setRoutes(prioritizeSelectedRoute(probedRoutes, selectedId));
+      setOutputNotice(
+        applied
+          ? `Output: ${matched.sublabel || outputLabels[selectedId]}`
+          : 'Browser blocked audio routing — select device in OS sound settings'
+      );
+      return;
+    }
+
+    // Try browser native audio output picker (Chrome/Edge) when labels are hidden or port wasn't matched
+    const picked = await promptBrowserAudioOutput();
+    if (picked) {
+      const applied = await audioEngine.setOutputSinkId(picked.deviceId);
+      setRoutes(
+        prioritizeSelectedRoute(probedRoutes, selectedId, {
+          connected: true,
+          sinkId: picked.deviceId,
+          sublabel: picked.label,
+        })
+      );
+      setOutputNotice(
+        applied
+          ? `Output: ${picked.label}`
+          : `Selected ${picked.label} (browser blocked direct sink switching)`
+      );
+      return;
+    }
+
+    setRoutes(probedRoutes);
+    if (selectedId === 'bluetooth') {
+      setOutputNotice('Pair & connect Bluetooth in your device Settings first');
+    } else if (selectedId === 'headphone_jack') {
+      setOutputNotice('Plug in wired headphones, or switch output in OS sound settings');
+    } else {
+      setOutputNotice('Plug in USB-C audio device, or switch output in OS sound settings');
+    }
+  };
+
+  const handleChangePreampDb = (db: number) => {
+    const clamped = Math.max(0, Math.min(12, Math.round(db)));
+    setPreampDb(clamped);
+    try {
+      localStorage.setItem(STORAGE_PREAMP_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleMaxPhoneVolume = async () => {
+    const res = await setNativeMediaVolume(1.0, true);
+    setVolume(1.0);
+    if (res) {
+      const pct = Math.round(res.ratio * 100);
+      setOutputNotice(
+        pct >= 95
+          ? 'Phone media volume set to 100% — adjust car stereo knob'
+          : `Phone media volume at ${pct}% (approve Android volume warning if prompted)`
+      );
+    }
   };
 
   const isSpokenMedia = shouldAutoResumeTrack(currentTrack);
@@ -1057,8 +1350,12 @@ export default function App() {
                 routes={routes}
                 activeRoute={activeRoute}
                 onSelectOutput={handleSelectOutput}
+                outputNotice={outputNotice}
                 eq={eq}
                 onChangeEq={setEq}
+                preampDb={preampDb}
+                onChangePreampDb={handleChangePreampDb}
+                onMaxPhoneVolume={isNativeAndroid() ? handleMaxPhoneVolume : undefined}
               />
             </section>
           </div>
@@ -1068,6 +1365,7 @@ export default function App() {
             <LibraryAndPlaylists
               library={fullLibrary}
               currentTrackId={currentTrack?.id ?? null}
+              queueIds={queueIds}
               activeQueueTracks={activeQueue}
               currentTrackIndex={currentTrackIndex}
               savedPlaylists={savedPlaylists}
@@ -1077,6 +1375,8 @@ export default function App() {
               onMoveQueueItem={handleMoveQueueItem}
               onRemoveQueueItem={handleRemoveQueueItem}
               onAddToScratchQueue={handleAddToScratchQueue}
+              onAddTrackToSavedPlaylist={handleAddTrackToSavedPlaylist}
+              onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
               onSaveActivePlaylist={handleSaveCurrentQueue}
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
               onDeletePlaylist={handleDeletePlaylist}
@@ -1087,6 +1387,8 @@ export default function App() {
               podcasts={podcastSubscriptions}
               radioStations={radioStations}
               currentTrackId={currentTrack?.id ?? null}
+              queueIds={queueIds}
+              savedPlaylists={savedPlaylists}
               resumePositions={resumePositions}
               onSubscribePodcast={handleSubscribePodcast}
               onRefreshPodcast={handleRefreshPodcast}
@@ -1095,6 +1397,8 @@ export default function App() {
               onRemoveRadioStation={handleRemoveRadioStation}
               onPlayTrack={handlePlayLibraryTrack}
               onAddToQueue={handleAddToScratchQueue}
+              onAddTrackToSavedPlaylist={handleAddTrackToSavedPlaylist}
+              onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
             />
           </div>
         </div>

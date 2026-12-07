@@ -219,6 +219,8 @@ public final class ApolloAutoStore {
     private static final String KEY_RADIO = "radio_json";
     private static final String KEY_RESUME = "resume_positions_json";
     private static final String KEY_SPEED = "playback_speed";
+    private static final String KEY_PREFERRED_OUTPUT = "preferred_output_route";
+    private static final String KEY_PREAMP_DB = "preamp_db";
     private static final Set<String> ALLOWED_EXTENSIONS = new HashSet<>();
 
     static {
@@ -423,6 +425,33 @@ public final class ApolloAutoStore {
         } catch (Exception ignored) {
         }
     }
+
+    public static String sanitizeOutputRouteId(String routeId) {
+        if ("headphone_jack".equals(routeId) || "bluetooth".equals(routeId) || "usb_c".equals(routeId)) {
+            return routeId;
+        }
+        return "device_speaker";
+    }
+
+    public static void savePreferredOutput(Context ctx, String routeId) {
+        prefs(ctx).edit().putString(KEY_PREFERRED_OUTPUT, sanitizeOutputRouteId(routeId)).apply();
+    }
+
+    public static String getPreferredOutput(Context ctx) {
+        return sanitizeOutputRouteId(prefs(ctx).getString(KEY_PREFERRED_OUTPUT, "device_speaker"));
+    }
+
+    public static int sanitizePreampDb(int db) {
+        return Math.max(0, Math.min(12, db));
+    }
+
+    public static void savePreampDb(Context ctx, int db) {
+        prefs(ctx).edit().putInt(KEY_PREAMP_DB, sanitizePreampDb(db)).apply();
+    }
+
+    public static int getPreampDb(Context ctx) {
+        return sanitizePreampDb(prefs(ctx).getInt(KEY_PREAMP_DB, 0));
+    }
 }
 `,
   'utf8'
@@ -433,10 +462,18 @@ fs.writeFileSync(
   path.join(packageJavaDir, 'ApolloAutoPlugin.java'),
   `package com.apollo.musicplayer;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.util.Base64;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
@@ -452,7 +489,10 @@ import java.util.Set;
 @CapacitorPlugin(name = "ApolloAuto")
 public class ApolloAutoPlugin extends Plugin {
     public static final String ACTION_AUTO_STATUS = "com.apollo.musicplayer.AUTO_STATUS";
+    public static final String ACTION_OUTPUT_CHANGED = "com.apollo.musicplayer.OUTPUT_CHANGED";
     private BroadcastReceiver statusReceiver;
+    private AudioManager audioManager;
+    private AudioDeviceCallback audioDeviceCallback;
 
     @Override
     public void load() {
@@ -466,6 +506,22 @@ public class ApolloAutoPlugin extends Plugin {
         };
         IntentFilter filter = new IntentFilter(ACTION_AUTO_STATUS);
         ContextCompat.registerReceiver(getContext(), statusReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+
+        audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        if (audioManager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            audioDeviceCallback = new AudioDeviceCallback() {
+                @Override
+                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                    notifyListeners("audioOutputsChanged", buildOutputsSnapshot(getContext(), audioManager));
+                }
+
+                @Override
+                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                    notifyListeners("audioOutputsChanged", buildOutputsSnapshot(getContext(), audioManager));
+                }
+            };
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, new Handler(Looper.getMainLooper()));
+        }
     }
 
     @Override
@@ -477,6 +533,73 @@ public class ApolloAutoPlugin extends Plugin {
             }
             statusReceiver = null;
         }
+        if (audioManager != null && audioDeviceCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+            } catch (Exception ignored) {
+            }
+            audioDeviceCallback = null;
+        }
+    }
+
+    public static AudioDeviceInfo findOutputDevice(AudioManager am, String routeId) {
+        if (am == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        AudioDeviceInfo[] devices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+        AudioDeviceInfo fallback = null;
+        for (AudioDeviceInfo dev : devices) {
+            int type = dev.getType();
+            if ("device_speaker".equals(routeId)) {
+                if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    return dev;
+                }
+            } else if ("headphone_jack".equals(routeId)) {
+                if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || type == AudioDeviceInfo.TYPE_LINE_ANALOG) {
+                    return dev;
+                }
+            } else if ("usb_c".equals(routeId)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                    return dev;
+                }
+                if (type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_ACCESSORY) {
+                    fallback = dev;
+                }
+            } else if ("bluetooth".equals(routeId)) {
+                // Only match media stereo/A2DP/BLE/hearing-aid profiles; never fall back to HFP/SCO call audio
+                if (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        && (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER))) {
+                    return dev;
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) {
+                    fallback = dev;
+                }
+            }
+        }
+        return fallback;
+    }
+
+    public static JSObject buildOutputsSnapshot(Context ctx, AudioManager am) {
+        String[] ids = new String[] { "device_speaker", "headphone_jack", "bluetooth", "usb_c" };
+        JSArray outputs = new JSArray();
+        for (String id : ids) {
+            AudioDeviceInfo dev = findOutputDevice(am, id);
+            boolean connected = dev != null || "device_speaker".equals(id);
+            String label = "";
+            if (dev != null && dev.getProductName() != null) {
+                label = dev.getProductName().toString();
+            }
+            JSObject entry = new JSObject();
+            entry.put("id", id);
+            entry.put("connected", connected);
+            entry.put("label", label);
+            outputs.put(entry);
+        }
+        JSObject snapshot = new JSObject();
+        snapshot.put("preferredRouteId", ApolloAutoStore.getPreferredOutput(ctx));
+        snapshot.put("outputs", outputs);
+        return snapshot;
     }
 
     @PluginMethod
@@ -552,6 +675,145 @@ public class ApolloAutoPlugin extends Plugin {
         ret.put("connected", ApolloAutoMediaService.isAutoConnected);
         call.resolve(ret);
     }
+
+    @PluginMethod
+    public void getAudioOutputs(PluginCall call) {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        call.resolve(buildOutputsSnapshot(getContext(), audioManager));
+    }
+
+    @PluginMethod
+    public void selectAudioOutput(PluginCall call) {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        String routeId = ApolloAutoStore.sanitizeOutputRouteId(call.getString("routeId", "device_speaker"));
+        ApolloAutoStore.savePreferredOutput(getContext(), routeId);
+
+        Intent outputIntent = new Intent(ACTION_OUTPUT_CHANGED);
+        outputIntent.setPackage(getContext().getPackageName());
+        getContext().sendBroadcast(outputIntent);
+
+        AudioDeviceInfo target = findOutputDevice(audioManager, routeId);
+        boolean connected = target != null || "device_speaker".equals(routeId);
+        String label = (target != null && target.getProductName() != null)
+            ? target.getProductName().toString()
+            : "";
+
+        int externalCount = 0;
+        if (findOutputDevice(audioManager, "headphone_jack") != null) externalCount++;
+        if (findOutputDevice(audioManager, "bluetooth") != null) externalCount++;
+        if (findOutputDevice(audioManager, "usb_c") != null) externalCount++;
+
+        String actionTaken = "applied";
+        if ("bluetooth".equals(routeId) && target == null) {
+            Activity act = getActivity();
+            if (act != null) {
+                try {
+                    Intent btIntent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+                    act.startActivity(btIntent);
+                    actionTaken = "opened_bluetooth_settings";
+                } catch (Exception e) {
+                    actionTaken = "not_connected";
+                }
+            } else {
+                actionTaken = "not_connected";
+            }
+        } else if (!"device_speaker".equals(routeId) && target == null) {
+            actionTaken = "not_connected";
+        } else if (("device_speaker".equals(routeId) && externalCount > 0) || externalCount > 1) {
+            boolean panelOpened = false;
+            Activity act = getActivity();
+            if (act != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    Intent panelIntent = new Intent(Settings.Panel.ACTION_VOLUME);
+                    act.startActivity(panelIntent);
+                    panelOpened = true;
+                } catch (Exception ignored) {
+                }
+            }
+            if (!panelOpened && audioManager != null) {
+                try {
+                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI);
+                    panelOpened = true;
+                } catch (Exception ignored) {
+                }
+            }
+            actionTaken = panelOpened ? "applied_and_panel_opened" : "applied";
+        }
+
+        if ("bluetooth".equals(routeId) && target != null && audioManager != null) {
+            try {
+                int cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC);
+                int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                if (max > 0 && cur < Math.round(max * 0.85f)) {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, max, AudioManager.FLAG_SHOW_UI);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        JSObject snapshot = buildOutputsSnapshot(getContext(), audioManager);
+        JSObject ret = new JSObject();
+        ret.put("selectedRouteId", routeId);
+        ret.put("connected", connected);
+        ret.put("label", label);
+        ret.put("actionTaken", actionTaken);
+        ret.put("outputs", snapshot.optJSONArray("outputs"));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void getMediaVolume(PluginCall call) {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        int cur = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : 0;
+        int max = audioManager != null ? audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
+        double ratio = max > 0 ? ((double) cur / (double) max) : 1.0;
+        JSObject ret = new JSObject();
+        ret.put("current", cur);
+        ret.put("max", max);
+        ret.put("ratio", ratio);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setMediaVolume(PluginCall call) {
+        if (audioManager == null) {
+            audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        }
+        double ratio = Math.max(0.0, Math.min(1.0, call.getDouble("ratio", 1.0)));
+        boolean showUi = Boolean.TRUE.equals(call.getBoolean("showUi", false));
+        int max = audioManager != null ? audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) : 15;
+        int target = (int) Math.round(ratio * max);
+        if (audioManager != null) {
+            try {
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, showUi ? AudioManager.FLAG_SHOW_UI : 0);
+            } catch (Exception ignored) {
+            }
+        }
+        int actual = audioManager != null ? audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) : target;
+        JSObject ret = new JSObject();
+        ret.put("current", actual);
+        ret.put("max", max);
+        ret.put("ratio", max > 0 ? ((double) actual / (double) max) : 1.0);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setPreampDb(PluginCall call) {
+        int db = ApolloAutoStore.sanitizePreampDb(call.getInt("preampDb", 0));
+        ApolloAutoStore.savePreampDb(getContext(), db);
+        Intent outputIntent = new Intent(ACTION_OUTPUT_CHANGED);
+        outputIntent.setPackage(getContext().getPackageName());
+        getContext().sendBroadcast(outputIntent);
+        JSObject ret = new JSObject();
+        ret.put("preampDb", db);
+        call.resolve(ret);
+    }
 }
 `,
   'utf8'
@@ -571,10 +833,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
+import android.media.audiofx.LoudnessEnhancer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -620,6 +884,8 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private BroadcastReceiver carReceiver;
+    private BroadcastReceiver outputReceiver;
+    private LoudnessEnhancer loudnessEnhancer;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<PlayableItem> activeQueue = new ArrayList<>();
@@ -715,6 +981,20 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         } else {
             registerReceiver(carReceiver, carFilter);
         }
+
+        outputReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                applyPreferredOutputDevice();
+                applyLoudnessEnhancer();
+            }
+        };
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            outputReceiver,
+            new IntentFilter(ApolloAutoPlugin.ACTION_OUTPUT_CHANGED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        );
     }
 
     @Override
@@ -731,6 +1011,12 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         if (carReceiver != null) {
             try {
                 unregisterReceiver(carReceiver);
+            } catch (Exception ignored) {
+            }
+        }
+        if (outputReceiver != null) {
+            try {
+                unregisterReceiver(outputReceiver);
             } catch (Exception ignored) {
             }
         }
@@ -966,6 +1252,11 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         public void onPlay() {
             if (mediaPlayer != null && isPrepared) {
                 if (requestFocus()) {
+                    try {
+                        mediaPlayer.setVolume(1.0f, 1.0f);
+                    } catch (Exception ignored) {
+                    }
+                    applyLoudnessEnhancer();
                     mediaPlayer.start();
                     applySpeedToPlayer(ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this));
                     isPlaying = true;
@@ -1342,6 +1633,7 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 .setContentType(item.autoResume ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
         );
+        applyPreferredOutputDevice();
 
         mediaPlayer.setOnPreparedListener(mp -> {
             isPrepared = true;
@@ -1351,7 +1643,12 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 } catch (Exception ignored) {
                 }
             }
+            try {
+                mp.setVolume(1.0f, 1.0f);
+            } catch (Exception ignored) {
+            }
             applySpeedToPlayer(item.isLive ? 1.0f : ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this));
+            applyLoudnessEnhancer();
             mp.start();
             isPlaying = true;
             updateMetadata(item);
@@ -1436,7 +1733,41 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
         }
     }
 
+    private void applyPreferredOutputDevice() {
+        if (mediaPlayer == null || audioManager == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                String routeId = ApolloAutoStore.getPreferredOutput(this);
+                AudioDeviceInfo target = ApolloAutoPlugin.findOutputDevice(audioManager, routeId);
+                mediaPlayer.setPreferredDevice(target);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void applyLoudnessEnhancer() {
+        if (mediaPlayer == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            try {
+                int db = ApolloAutoStore.getPreampDb(this);
+                if (loudnessEnhancer == null) {
+                    loudnessEnhancer = new LoudnessEnhancer(mediaPlayer.getAudioSessionId());
+                }
+                loudnessEnhancer.setTargetGain(db * 100);
+                loudnessEnhancer.setEnabled(db > 0);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     private void releasePlayer() {
+        if (loudnessEnhancer != null) {
+            try {
+                loudnessEnhancer.release();
+            } catch (Exception ignored) {
+            }
+            loudnessEnhancer = null;
+        }
         if (mediaPlayer != null) {
             try {
                 mediaPlayer.reset();

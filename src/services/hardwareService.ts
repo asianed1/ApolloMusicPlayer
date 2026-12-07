@@ -23,21 +23,97 @@ export async function probeBrowserAudioOutputs(
     const detectedLabels = audioOutputs.map((d) => d.label).filter(Boolean);
 
     const updated = currentRoutes.map((route) => {
+      if (route.id === 'device_speaker') {
+        const spk = audioOutputs.find(
+          (d) =>
+            d.label.toLowerCase().includes('speaker') ||
+            d.deviceId === 'default'
+        );
+        return {
+          ...route,
+          connected: true,
+          sinkId: spk?.deviceId ?? 'default',
+        };
+      }
+
       const match = audioOutputs.find((d) => {
         const l = d.label.toLowerCase();
-        if (route.id === 'headphone_jack') return l.includes('headphone') || l.includes('wired') || l.includes('analog');
-        if (route.id === 'usb_c') return l.includes('usb') || l.includes('dac');
-        if (route.id === 'bluetooth') return l.includes('bluetooth') || l.includes('airpods') || l.includes('buds') || l.includes('wireless');
-        if (route.id === 'device_speaker') return l.includes('speaker') || d.deviceId === 'default';
+        if (route.id === 'headphone_jack') {
+          return (
+            l.includes('headphone') ||
+            l.includes('wired') ||
+            l.includes('analog') ||
+            l.includes('line out')
+          );
+        }
+        if (route.id === 'usb_c') {
+          return l.includes('usb') || l.includes('dac') || l.includes('type-c');
+        }
+        if (route.id === 'bluetooth') {
+          return (
+            l.includes('bluetooth') ||
+            l.includes('airpods') ||
+            l.includes('buds') ||
+            l.includes('wireless') ||
+            l.includes('bt ')
+          );
+        }
         return false;
       });
-      return match ? { ...route, sinkId: match.deviceId } : route;
+
+      if (match) {
+        return {
+          ...route,
+          connected: true,
+          sinkId: match.deviceId,
+          sublabel: match.label || route.sublabel,
+        };
+      }
+      // Keep any user-bound custom sinkId if that device is still present
+      if (
+        route.sinkId &&
+        route.sinkId !== 'default' &&
+        audioOutputs.some((d) => d.deviceId === route.sinkId)
+      ) {
+        return { ...route, connected: true };
+      }
+      return {
+        ...route,
+        connected: false,
+        sinkId: undefined,
+      };
     });
 
     return { routes: updated, detectedLabels };
   } catch {
     return { routes: currentRoutes, detectedLabels: [] };
   }
+}
+
+export async function promptBrowserAudioOutput(
+  preferredLabelHint?: string
+): Promise<{ deviceId: string; label: string } | null> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices) return null;
+  const mediaDevicesAny = navigator.mediaDevices as unknown as {
+    selectAudioOutput?: (opts?: { deviceId?: string }) => Promise<MediaDeviceInfo>;
+  };
+  if (typeof mediaDevicesAny.selectAudioOutput !== 'function') {
+    return null;
+  }
+  try {
+    const selected = await mediaDevicesAny.selectAudioOutput(
+      preferredLabelHint ? { deviceId: preferredLabelHint } : undefined
+    );
+    if (selected?.deviceId) {
+      return {
+        deviceId: selected.deviceId,
+        label: selected.label || 'Audio Output',
+      };
+    }
+  } catch {
+    // User cancelled or browser blocked prompt
+  }
+  return null;
 }
 
 export async function subscribeBatteryStatus(
