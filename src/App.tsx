@@ -7,6 +7,7 @@ import {
   RotateCw,
   SkipBack,
   SkipForward,
+  Square,
   Upload,
   Volume2,
 } from 'lucide-react';
@@ -631,6 +632,17 @@ export default function App() {
     }
   };
 
+  const handleStopPlayback = () => {
+    if (!currentTrack) return;
+    saveCurrentResumeCheckpoint();
+    audioEngine.pause();
+    setIsPlaying(false);
+    if (!currentTrack.isLiveStream && !shouldAutoResumeTrack(currentTrack)) {
+      audioEngine.seek(0);
+      setCurrentTimeSec(0);
+    }
+  };
+
   const handleSkipSeconds = (deltaSec: number) => {
     if (!currentTrack || currentTrack.isLiveStream) return;
     const next = audioEngine.skipBy(deltaSec);
@@ -1139,11 +1151,10 @@ export default function App() {
       </header>
 
       {/* Single Clean View */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Player + Tone & Output */}
-          <div className="lg:col-span-6 space-y-6">
-            <section className="rounded-2xl bg-[#13151A] border border-white/8 p-5 space-y-4">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Player (top-left on desktop, 1st on mobile) */}
+          <section className="lg:col-span-6 lg:col-start-1 lg:row-start-1 rounded-2xl bg-[#13151A] border border-white/8 p-5 space-y-4">
               {currentTrack ? (
                 <>
                   {/* Track Title / Singer / Format */}
@@ -1240,13 +1251,22 @@ export default function App() {
                         type="button"
                         onClick={handlePlayPause}
                         aria-label={isPlaying ? 'Pause' : 'Play'}
-                        className="min-h-[48px] min-w-[68px] px-5 rounded-xl font-semibold text-sm flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-zinc-950 transition-colors"
+                        className="min-h-[48px] min-w-[64px] px-5 rounded-xl font-semibold text-sm flex items-center justify-center bg-amber-500 hover:bg-amber-400 text-zinc-950 transition-colors"
                       >
                         {isPlaying ? (
                           <Pause className="w-5 h-5 fill-current" />
                         ) : (
                           <Play className="w-5 h-5 fill-current" />
                         )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleStopPlayback}
+                        aria-label="Stop"
+                        className="min-h-[44px] min-w-[44px] px-3 rounded-xl bg-white/6 hover:bg-white/12 text-zinc-200 flex items-center justify-center transition-colors"
+                      >
+                        <Square className="w-4 h-4 fill-current" />
                       </button>
 
                       {isSpokenMedia && !currentTrack.isLiveStream && (
@@ -1355,24 +1375,8 @@ export default function App() {
               )}
             </section>
 
-            {/* Tone & Output */}
-            <section className="rounded-2xl bg-[#13151A] border border-white/8 p-5">
-              <HardwareRoutingPanel
-                routes={routes}
-                activeRoute={activeRoute}
-                onSelectOutput={handleSelectOutput}
-                outputNotice={outputNotice}
-                eq={eq}
-                onChangeEq={setEq}
-                preampDb={preampDb}
-                onChangePreampDb={handleChangePreampDb}
-                onMaxPhoneVolume={isNativeAndroid() ? handleMaxPhoneVolume : undefined}
-              />
-            </section>
-          </div>
-
-          {/* Right Column: Tabbed Media Library */}
-          <div className="lg:col-span-6">
+          {/* Tabbed Media Library (2nd on mobile right below player, full right column on desktop) */}
+          <div className="lg:col-span-6 lg:col-start-7 lg:row-start-1 lg:row-span-2">
             <TabbedMediaLibrary
               library={fullLibrary}
               podcasts={podcastSubscriptions}
@@ -1401,6 +1405,21 @@ export default function App() {
               onRemoveRadioStation={handleRemoveRadioStation}
             />
           </div>
+
+          {/* Tone & Output (3rd on mobile below library tabs, bottom-left on desktop) */}
+          <section className="lg:col-span-6 lg:col-start-1 lg:row-start-2 rounded-2xl bg-[#13151A] border border-white/8 p-5">
+            <HardwareRoutingPanel
+              routes={routes}
+              activeRoute={activeRoute}
+              onSelectOutput={handleSelectOutput}
+              outputNotice={outputNotice}
+              eq={eq}
+              onChangeEq={setEq}
+              preampDb={preampDb}
+              onChangePreampDb={handleChangePreampDb}
+              onMaxPhoneVolume={isNativeAndroid() ? handleMaxPhoneVolume : undefined}
+            />
+          </section>
         </div>
       </main>
     </div>

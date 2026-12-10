@@ -122,6 +122,14 @@ export function TabbedMediaLibrary({
 
   const [stationName, setStationName] = useState('');
   const [stationUrl, setStationUrl] = useState('');
+  const [justSaved, setJustSaved] = useState(false);
+
+  const handleSavePlaylistClick = () => {
+    if (activeQueueTracks.length === 0) return;
+    onSaveActivePlaylist();
+    setJustSaved(true);
+    window.setTimeout(() => setJustSaved(false), 1800);
+  };
 
   const localMusic = library.filter(
     (t) =>
@@ -144,15 +152,41 @@ export function TabbedMediaLibrary({
     (p) => !addedStationUrls.has(p.streamUrl)
   );
 
-  const tabs: Array<{ id: LibraryTabId; label: string; count: number }> = [
-    { id: 'local_audio', label: 'Local Audio', count: localMusic.length },
-    { id: 'audiobooks', label: 'Audiobooks', count: audiobooks.length },
-    { id: 'podcast_rss', label: 'Podcast RSS', count: podcasts.length },
-    { id: 'live_radio', label: 'Live Radio', count: radioStations.length },
+  const tabs: Array<{
+    id: LibraryTabId;
+    label: string;
+    mobileLabel: string;
+    count: number;
+  }> = [
+    {
+      id: 'local_audio',
+      label: 'Local Audio',
+      mobileLabel: 'Audio',
+      count: localMusic.length,
+    },
+    {
+      id: 'audiobooks',
+      label: 'Audiobooks',
+      mobileLabel: 'Books',
+      count: audiobooks.length,
+    },
+    {
+      id: 'podcast_rss',
+      label: 'Podcast RSS',
+      mobileLabel: 'Podcasts',
+      count: podcasts.length,
+    },
+    {
+      id: 'live_radio',
+      label: 'Live Radio',
+      mobileLabel: 'Radio',
+      count: radioStations.length,
+    },
     {
       id: 'playlists',
       label: 'Playlists',
-      count: activeQueueTracks.length || savedPlaylists.length,
+      mobileLabel: 'Playlists',
+      count: savedPlaylists.length,
     },
   ];
 
@@ -219,11 +253,11 @@ export function TabbedMediaLibrary({
 
   return (
     <section className="rounded-2xl bg-[#13151A] border border-white/8 overflow-hidden flex flex-col">
-      {/* Single-line Horizontal Content Tabs */}
+      {/* Single-row 5-tab bar: always visible on mobile and desktop */}
       <div
         role="tablist"
         aria-label="Audio library categories"
-        className="flex items-center overflow-x-auto border-b border-white/8 px-2 bg-[#101216]"
+        className="grid grid-cols-5 border-b border-white/8 bg-[#101216]"
       >
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id;
@@ -237,16 +271,17 @@ export function TabbedMediaLibrary({
                 setActiveTab(tab.id);
                 setFeedError(null);
               }}
-              className={`min-h-[46px] px-3.5 text-xs font-medium inline-flex items-center gap-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              className={`min-h-[46px] px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-medium inline-flex items-center justify-center gap-1 border-b-2 transition-colors whitespace-nowrap ${
                 isActive
-                  ? 'border-amber-500 text-amber-400 font-semibold'
+                  ? 'border-amber-500 text-amber-400 font-semibold bg-white/[0.03]'
                   : 'border-transparent text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              <span>{tab.label}</span>
+              <span className="sm:hidden truncate">{tab.mobileLabel}</span>
+              <span className="hidden sm:inline truncate">{tab.label}</span>
               <span
-                className={`font-mono text-[11px] tabular-nums ${
-                  isActive ? 'text-amber-400/80' : 'text-zinc-500'
+                className={`font-mono text-[10px] sm:text-[11px] tabular-nums shrink-0 ${
+                  isActive ? 'text-amber-400/85' : 'text-zinc-500'
                 }`}
               >
                 {tab.count}
@@ -256,8 +291,50 @@ export function TabbedMediaLibrary({
         })}
       </div>
 
+      {/* Persistent Playlist Creation / Save Bar (always visible on media tabs) */}
+      {activeTab !== 'playlists' && (
+        <div className="px-4 py-2.5 bg-[#0E1014] border-b border-white/8 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex items-center gap-2 text-xs">
+            <span className="text-zinc-400 truncate">
+              {activeQueueTracks.length > 0 ? (
+                <>
+                  Playlist queue:{' '}
+                  <span className="font-mono tabular-nums text-zinc-100 font-semibold">
+                    {activeQueueTracks.length}
+                  </span>
+                </>
+              ) : (
+                'Tap + on tracks to build a playlist'
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={activeQueueTracks.length === 0}
+              onClick={handleSavePlaylistClick}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                activeQueueTracks.length > 0
+                  ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
+                  : 'bg-white/6 text-zinc-500 cursor-not-allowed'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{justSaved ? 'Saved!' : 'Save Playlist'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('playlists')}
+              className="min-h-[34px] px-2.5 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-zinc-200 whitespace-nowrap"
+            >
+              View ({savedPlaylists.length})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Tab Body */}
-      <div className="p-4 sm:p-5 space-y-3 max-h-[500px] lg:max-h-[580px] overflow-y-auto">
+      <div className="p-4 sm:p-5 space-y-3 max-h-[480px] lg:max-h-[560px] overflow-y-auto">
         {feedError && (
           <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
             {feedError}
