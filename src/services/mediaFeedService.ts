@@ -274,6 +274,31 @@ export const PRESET_PODCAST_FEEDS: PresetPodcastFeed[] = [
   },
 ];
 
+export interface PresetRadioStation {
+  id: string;
+  title: string;
+  artist: string;
+  genre: string;
+  streamUrl: string;
+}
+
+export const PRESET_RADIO_STATIONS: PresetRadioStation[] = [
+  {
+    id: 'preset-radio-npr-news',
+    title: 'NPR News',
+    artist: 'NPR Live 24h Stream',
+    genre: 'News & Talk',
+    streamUrl: 'https://npr-ice.streamguys1.com/live.mp3',
+  },
+  {
+    id: 'preset-radio-bbc-news',
+    title: 'BBC News',
+    artist: 'BBC World Service',
+    genre: 'World News',
+    streamUrl: 'https://stream.live.vc.bbcmedia.co.uk/bbc_world_service',
+  },
+];
+
 export interface PodcastSearchResult {
   id: string;
   title: string;
@@ -404,7 +429,8 @@ export function episodeToTrack(
 export function createRadioTrack(
   name: string,
   streamUrl: string,
-  genre = 'Internet Radio'
+  genre = 'Internet Radio',
+  artist = 'Live Internet Radio'
 ): Track {
   const safeUrl = validateSafeMediaUrl(streamUrl);
   if (!safeUrl) {
@@ -423,7 +449,7 @@ export function createRadioTrack(
   return {
     id: `radio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: cleanName,
-    artist: 'Live Internet Radio',
+    artist: artist.trim() || 'Live Internet Radio',
     album: cleanName,
     genre: genre.trim() || 'Internet Radio',
     format,

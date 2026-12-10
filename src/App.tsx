@@ -11,8 +11,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { HardwareRoutingPanel } from './components/HardwareRoutingPanel';
-import { LibraryAndPlaylists } from './components/LibraryAndPlaylists';
-import { PodcastRadioManager } from './components/PodcastRadioManager';
+import { TabbedMediaLibrary } from './components/TabbedMediaLibrary';
 import { SpectrumVisualizer } from './components/SpectrumVisualizer';
 import { BUILTIN_TRACKS, DEFAULT_OUTPUT_ROUTES } from './data/library';
 import {
@@ -36,6 +35,7 @@ import {
   episodeToTrack,
   fetchPodcastRss,
   PRESET_PODCAST_FEEDS,
+  PRESET_RADIO_STATIONS,
 } from './services/mediaFeedService';
 import {
   deleteLocalTrackFromDb,
@@ -171,6 +171,7 @@ export default function App() {
 
   const currentTimeRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importCategoryRef = useRef<'audiobook' | undefined>(undefined);
   const activeQueueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(0);
   const resumePositionsRef = useRef<Record<string, number>>(resumePositions);
@@ -317,6 +318,22 @@ export default function App() {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const SEED_RADIO_KEY = 'apollo_preset_radio_seeded_v1';
+    try {
+      if (localStorage.getItem(SEED_RADIO_KEY) || radioStations.length > 0) return;
+      localStorage.setItem(SEED_RADIO_KEY, '1');
+    } catch {
+      return;
+    }
+
+    const seeded = PRESET_RADIO_STATIONS.map((preset) =>
+      createRadioTrack(preset.title, preset.streamUrl, preset.genre, preset.artist)
+    );
+    setRadioStations(seeded);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -809,14 +826,21 @@ export default function App() {
     }
   };
 
+  const handleOpenImport = useCallback((category?: 'music' | 'audiobook') => {
+    importCategoryRef.current = category === 'audiobook' ? 'audiobook' : undefined;
+    fileInputRef.current?.click();
+  }, []);
+
   const handleImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    const preferredCategory = importCategoryRef.current;
+    importCategoryRef.current = undefined;
     const ctx = audioEngine.ensureContext();
     const imported: Track[] = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const trk = await inspectAndImportAudioFile(file, ctx);
+      const trk = await inspectAndImportAudioFile(file, ctx, preferredCategory);
       await saveLocalTrackToDb(trk, file);
       void syncTrackBlobToAndroidAuto(trk, file);
       imported.push(trk);
@@ -845,9 +869,13 @@ export default function App() {
   }, []);
 
   const handleAddRadioStation = useCallback(
-    async (name: string, streamUrl: string, genre: string) => {
-      const station = createRadioTrack(name, streamUrl, genre);
-      setRadioStations((prev) => [station, ...prev]);
+    async (name: string, streamUrl: string, genre: string, artist?: string) => {
+      const station = createRadioTrack(name, streamUrl, genre, artist);
+      setRadioStations((prev) =>
+        prev.some((s) => s.streamUrl === station.streamUrl)
+          ? prev
+          : [station, ...prev]
+      );
     },
     []
   );
@@ -1101,7 +1129,7 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => handleOpenImport()}
             className="min-h-[40px] px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -1343,16 +1371,20 @@ export default function App() {
             </section>
           </div>
 
-          {/* Right Column: Library, Playlists, Podcasts & Radio */}
-          <div className="lg:col-span-6 space-y-6">
-            <LibraryAndPlaylists
+          {/* Right Column: Tabbed Media Library */}
+          <div className="lg:col-span-6">
+            <TabbedMediaLibrary
               library={fullLibrary}
+              podcasts={podcastSubscriptions}
+              radioStations={radioStations}
               currentTrackId={currentTrack?.id ?? null}
               queueIds={queueIds}
               activeQueueTracks={activeQueue}
               currentTrackIndex={currentTrackIndex}
               savedPlaylists={savedPlaylists}
               activeSavedPlaylistNumber={activeSavedPlaylistNumber}
+              resumePositions={resumePositions}
+              onImportAudio={(cat) => handleOpenImport(cat)}
               onPlayTrack={handlePlayLibraryTrack}
               onSelectQueueTrack={handleSelectTrackFromQueue}
               onMoveQueueItem={handleMoveQueueItem}
@@ -1362,21 +1394,11 @@ export default function App() {
               onPlaySavedPlaylist={handlePlaySavedPlaylist}
               onDeletePlaylist={handleDeletePlaylist}
               onDeleteTrack={handleDeleteTrack}
-            />
-
-            <PodcastRadioManager
-              podcasts={podcastSubscriptions}
-              radioStations={radioStations}
-              currentTrackId={currentTrack?.id ?? null}
-              queueIds={queueIds}
-              resumePositions={resumePositions}
               onSubscribePodcast={handleSubscribePodcast}
               onRefreshPodcast={handleRefreshPodcast}
               onRemovePodcast={handleRemovePodcast}
               onAddRadioStation={handleAddRadioStation}
               onRemoveRadioStation={handleRemoveRadioStation}
-              onPlayTrack={handlePlayLibraryTrack}
-              onToggleInPlaylist={handleToggleQueueTrack}
             />
           </div>
         </div>

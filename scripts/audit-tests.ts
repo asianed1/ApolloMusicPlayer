@@ -20,6 +20,7 @@ import {
 import {
   parsePodcastRssXml,
   PRESET_PODCAST_FEEDS,
+  PRESET_RADIO_STATIONS,
   validateSafeMediaUrl,
 } from '../src/services/mediaFeedService';
 
@@ -180,6 +181,13 @@ function testPodcastRssAndUrlSafety() {
   assert.ok(PRESET_PODCAST_FEEDS.some((p) => p.author.includes('BBC')));
   for (const preset of PRESET_PODCAST_FEEDS) {
     assert.ok(validateSafeMediaUrl(preset.feedUrl)?.startsWith('https://'));
+  }
+
+  // Verify NPR News & BBC News preset live radio stations are present with safe HTTPS stream URLs
+  assert.ok(PRESET_RADIO_STATIONS.some((r) => r.title.includes('NPR')));
+  assert.ok(PRESET_RADIO_STATIONS.some((r) => r.title.includes('BBC')));
+  for (const station of PRESET_RADIO_STATIONS) {
+    assert.ok(validateSafeMediaUrl(station.streamUrl)?.startsWith('https://'));
   }
 }
 
