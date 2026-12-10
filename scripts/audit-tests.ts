@@ -276,6 +276,16 @@ function testAndroidAutoComplianceAndCleanSpeechRemoval() {
   assert.ok(configureScript.includes('MediaButtonReceiver'), 'Missing MediaButtonReceiver');
   assert.ok(configureScript.includes('onPlayFromSearch'), 'Missing Google Assistant onPlayFromSearch handler');
   assert.ok(configureScript.includes('ic_auto_rew_15.xml'), 'Missing vector custom action icon');
+  assert.ok(
+    configureScript.includes('int lastColon = mediaId.lastIndexOf(\':\');') &&
+      !configureScript.includes('String[] parts = mediaId.split(":");\n                if (parts.length >= 3) {\n                    String feedId'),
+    'EP:/CH: mediaId parsing must use lastIndexOf(\':\') so podcast feed URLs containing https:// do not break'
+  );
+  assert.ok(
+    configureScript.includes('ApolloMusicPlayer/1.0 (Android)') &&
+      configureScript.includes('android:usesCleartextTraffic="true"'),
+    'Native MediaPlayer remote streaming requires User-Agent header and cleartext redirect support'
+  );
   assert.ok(!configureScript.includes('new_playlist') && !configureScript.includes('stutter'), 'Internal speech references absent');
   assert.ok(!/spotify/i.test(configureScript), 'configure-android.mjs must not contain any Spotify references');
 }

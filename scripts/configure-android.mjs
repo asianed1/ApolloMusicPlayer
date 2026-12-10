@@ -79,6 +79,14 @@ const androidAutoMetaBlock = `
         </receiver>
 `;
 
+if (!manifest.includes('android:usesCleartextTraffic')) {
+  manifest = manifest.replace(
+    '<application',
+    '<application\n        android:usesCleartextTraffic="true"'
+  );
+  console.log('Enabled cleartext streaming support for native MediaPlayer radio/podcast redirects.');
+}
+
 if (!manifest.includes('com.google.android.gms.car.application')) {
   manifest = manifest.replace('</application>', `${androidAutoMetaBlock}    </application>`);
   console.log('Injected Android Auto metadata, ApolloAutoMediaService, and MediaButtonReceiver.');
@@ -857,8 +865,10 @@ import androidx.media.app.NotificationCompat.MediaStyle;
 import androidx.media.session.MediaButtonReceiver;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -1342,10 +1352,10 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
             }
 
             if (mediaId.startsWith("CH:")) {
-                String[] parts = mediaId.split(":");
-                if (parts.length >= 3) {
-                    String trackId = parts[1];
-                    long chapterStartMs = parseIntSafe(parts[2], 0) * 1000L;
+                int lastColon = mediaId.lastIndexOf(':');
+                if (lastColon > 3) {
+                    String trackId = mediaId.substring(3, lastColon);
+                    long chapterStartMs = parseIntSafe(mediaId.substring(lastColon + 1), 0) * 1000L;
                     PlayableItem item = resolveLocalTrackItem(trackId);
                     if (item != null) {
                         activeQueue.clear();
@@ -1386,10 +1396,10 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
             }
 
             if (mediaId.startsWith("EP:")) {
-                String[] parts = mediaId.split(":");
-                if (parts.length >= 3) {
-                    String feedId = parts[1];
-                    int epIdx = parseIntSafe(parts[2], 0);
+                int lastColon = mediaId.lastIndexOf(':');
+                if (lastColon > 3) {
+                    String feedId = mediaId.substring(3, lastColon);
+                    int epIdx = parseIntSafe(mediaId.substring(lastColon + 1), 0);
                     loadPodcastQueue(feedId, epIdx);
                 }
                 return;
@@ -1647,9 +1657,12 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 mp.setVolume(1.0f, 1.0f);
             } catch (Exception ignored) {
             }
-            applySpeedToPlayer(item.isLive ? 1.0f : ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this));
             applyLoudnessEnhancer();
             mp.start();
+            float targetSpeed = item.isLive ? 1.0f : ApolloAutoStore.getPlaybackSpeed(ApolloAutoMediaService.this);
+            if (Math.abs(targetSpeed - 1.0f) >= 0.01f) {
+                applySpeedToPlayer(targetSpeed);
+            }
             isPlaying = true;
             updateMetadata(item);
             updatePlaybackState(PlaybackStateCompat.STATE_PLAYING);
@@ -1683,7 +1696,9 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
                 mediaPlayer.setDataSource(item.localPath);
                 mediaPlayer.prepareAsync();
             } else if (item.streamUrl != null && ApolloAutoStore.isValidHttpUrl(item.streamUrl)) {
-                mediaPlayer.setDataSource(this, Uri.parse(item.streamUrl));
+                Map<String, String> headers = new HashMap<>();
+                headers.put("User-Agent", "ApolloMusicPlayer/1.0 (Android)");
+                mediaPlayer.setDataSource(this, Uri.parse(item.streamUrl), headers);
                 mediaPlayer.prepareAsync();
             }
         } catch (Exception e) {
@@ -1832,7 +1847,10 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
             } catch (Exception ignored) {
             }
         }
-        float speed = state == PlaybackStateCompat.STATE_PLAYING ? ApolloAutoStore.getPlaybackSpeed(this) : 0f;
+        PlayableItem cur = getCurrentItem();
+        float speed = state == PlaybackStateCompat.STATE_PLAYING
+            ? (cur != null && cur.isLive ? 1.0f : ApolloAutoStore.getPlaybackSpeed(this))
+            : 0f;
         long actions = PlaybackStateCompat.ACTION_PLAY
             | PlaybackStateCompat.ACTION_PAUSE
             | PlaybackStateCompat.ACTION_PLAY_PAUSE
@@ -1842,7 +1860,6 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
             | PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID
             | PlaybackStateCompat.ACTION_PLAY_FROM_SEARCH;
 
-        PlayableItem cur = getCurrentItem();
         if (cur != null && !cur.isLive) {
             actions |= PlaybackStateCompat.ACTION_SEEK_TO;
         }
