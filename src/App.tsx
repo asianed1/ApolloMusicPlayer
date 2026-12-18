@@ -30,6 +30,16 @@ import {
   syncTrackBlobToAndroidAuto,
 } from './services/androidAutoBridge';
 import { audioEngine, EqBands } from './services/audioEngine';
+import {
+  DirectUsbCapability,
+  getDirectUsbCapability,
+  pauseDirectUsbPcmPlayback,
+  resumeDirectUsbPcmPlayback,
+  seekDirectUsbPcmPlayback,
+  startDirectUsbPcmPlayback,
+  stopDirectUsbPcmPlayback,
+  subscribeDirectUsbEvents,
+} from './services/directUsbAudioBridge';
 import { inspectAndImportAudioFile } from './services/codecEngine';
 import {
   createRadioTrack,
@@ -70,6 +80,7 @@ const SPEED_OPTIONS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 const STORAGE_PLAYLISTS_KEY = 'apollo_saved_playlists_v1';
 const STORAGE_QUEUE_KEY = 'apollo_active_queue_v1';
 const STORAGE_PREAMP_KEY = 'apollo_preamp_db_v1';
+const STORAGE_DIRECT_USB_KEY = 'apollo_direct_usb_pcm_v1';
 
 function formatTime(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -169,14 +180,32 @@ export default function App() {
     }
     return 0;
   });
+  const [directUsbEnabled, setDirectUsbEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_DIRECT_USB_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [directUsbCapability, setDirectUsbCapability] =
+    useState<DirectUsbCapability | null>(null);
+  const [directUsbSession, setDirectUsbSession] = useState<{
+    active: boolean;
+    sampleRate?: number;
+    bitDepth?: number;
+    deviceLabel?: string;
+  } | null>(null);
 
   const currentTimeRef = useRef(0);
+  const isPlayingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const importCategoryRef = useRef<'audiobook' | undefined>(undefined);
   const activeQueueRef = useRef<Track[]>([]);
   const currentIndexRef = useRef(0);
   const resumePositionsRef = useRef<Record<string, number>>(resumePositions);
   const routesRef = useRef<OutputRoute[]>(routes);
+  const directUsbActiveRef = useRef(false);
+  const directUsbEnabledRef = useRef(directUsbEnabled);
 
   const activeQueue = useMemo(
     () =>
@@ -201,6 +230,14 @@ export default function App() {
   useEffect(() => {
     currentTimeRef.current = currentTimeSec;
   }, [currentTimeSec]);
+
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
+  useEffect(() => {
+    directUsbEnabledRef.current = directUsbEnabled;
+  }, [directUsbEnabled]);
 
   useEffect(() => {
     routesRef.current = routes;
@@ -381,6 +418,21 @@ export default function App() {
   useEffect(() => {
     if (!isNativeAndroid()) {
       void audioEngine.setOutputSinkId(activeRoute.sinkId);
+    } else {
+      void getDirectUsbCapability().then(setDirectUsbCapability);
+      if (activeRoute.id !== 'usb_c' && directUsbActiveRef.current) {
+        const cur = activeQueueRef.current[currentIndexRef.current];
+        const resumeAt = currentTimeRef.current;
+        const wasPlaying = isPlayingRef.current;
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+        void stopDirectUsbPcmPlayback();
+        if (cur && wasPlaying) {
+          audioEngine.ensureContext();
+          audioEngine.loadTrack(cur, resumeAt);
+          audioEngine.play(cur, resumeAt);
+        }
+      }
     }
     if (activeRoute.id === 'bluetooth') {
       try {
@@ -550,8 +602,140 @@ export default function App() {
     }
   }, [currentTrack]);
 
+  const startPlaybackWithRouting = useCallback(
+    (track: Track, startAt: number, routeSnapshot?: OutputRoute[]) => {
+      const resolvedRoute = resolveActiveOutputRoute(routeSnapshot ?? routesRef.current);
+      const canTryDirectUsb =
+        directUsbEnabledRef.current &&
+        isNativeAndroid() &&
+        resolvedRoute.id === 'usb_c' &&
+        track.sourceType === 'local-file' &&
+        !track.isLiveStream;
+
+      if (!canTryDirectUsb) {
+        if (directUsbActiveRef.current) {
+          directUsbActiveRef.current = false;
+          setDirectUsbSession(null);
+          void stopDirectUsbPcmPlayback();
+        }
+        audioEngine.ensureContext();
+        audioEngine.loadTrack(track, startAt);
+        audioEngine.play(track, startAt);
+        return;
+      }
+
+      audioEngine.pause();
+      directUsbActiveRef.current = true;
+
+      void startDirectUsbPcmPlayback(track.id, startAt).then((res) => {
+        const stillCurrent =
+          activeQueueRef.current[currentIndexRef.current]?.id === track.id;
+        if (!stillCurrent || !isPlayingRef.current || !directUsbActiveRef.current) {
+          if (res.active) {
+            void stopDirectUsbPcmPlayback();
+          }
+          return;
+        }
+
+        if (res.active) {
+          setDirectUsbSession({
+            active: true,
+            sampleRate: res.sampleRate,
+            bitDepth: res.bitDepth,
+            deviceLabel: res.deviceLabel,
+          });
+          const khz = res.sampleRate / 1000;
+          const rateText = `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
+          setOutputNotice(`Direct USB-C PCM: ${rateText} / ${res.bitDepth}-bit`);
+        } else {
+          directUsbActiveRef.current = false;
+          setDirectUsbSession(null);
+          if (res.reason) {
+            setOutputNotice(`Standard Mixer (${res.reason})`);
+          }
+          audioEngine.ensureContext();
+          audioEngine.loadTrack(track, startAt);
+          audioEngine.play(track, startAt);
+        }
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    let cleanup = () => {};
+    void subscribeDirectUsbEvents({
+      onProgress: (ev) => {
+        if (!directUsbActiveRef.current) return;
+        const cur = activeQueueRef.current[currentIndexRef.current];
+        if (!cur || cur.id !== ev.trackId) return;
+        setCurrentTimeSec(ev.currentTimeSec);
+        if (shouldAutoResumeTrack(cur) && ev.currentTimeSec > 2) {
+          const bucket = Math.floor(ev.currentTimeSec / 3);
+          if (bucket !== lastSavedBucketRef.current) {
+            lastSavedBucketRef.current = bucket;
+            setResumePositions((prev) => ({
+              ...prev,
+              [cur.id]: Math.floor(ev.currentTimeSec),
+            }));
+          }
+        }
+      },
+      onEnded: (trackId) => {
+        if (!directUsbActiveRef.current) return;
+        const q = activeQueueRef.current;
+        const idx = currentIndexRef.current;
+        const finishedTrack = q[idx];
+        if (!finishedTrack || finishedTrack.id !== trackId) return;
+
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+
+        if (shouldAutoResumeTrack(finishedTrack)) {
+          setResumePositions((prev) => {
+            const next = { ...prev };
+            delete next[finishedTrack.id];
+            return next;
+          });
+        }
+
+        if (idx + 1 < q.length) {
+          const nextIdx = idx + 1;
+          const nextTrack = q[nextIdx];
+          const nextStart = shouldAutoResumeTrack(nextTrack)
+            ? resumePositionsRef.current[nextTrack.id] ?? 0
+            : 0;
+          setCurrentTrackIndex(nextIdx);
+          setCurrentTimeSec(nextStart);
+          setIsPlaying(true);
+          startPlaybackWithRouting(nextTrack, nextStart);
+        } else {
+          setIsPlaying(false);
+          setCurrentTimeSec(0);
+        }
+      },
+      onError: (trackId, reason) => {
+        if (!directUsbActiveRef.current) return;
+        const cur = activeQueueRef.current[currentIndexRef.current];
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+        setOutputNotice(`Standard Mixer (${reason || 'Direct USB-C fallback'})`);
+        if (cur && cur.id === trackId && isPlayingRef.current) {
+          audioEngine.ensureContext();
+          audioEngine.loadTrack(cur, currentTimeRef.current);
+          audioEngine.play(cur, currentTimeRef.current);
+        }
+      },
+    }).then((fn) => {
+      cleanup = fn;
+    });
+    return () => cleanup();
+  }, [startPlaybackWithRouting]);
+
   useEffect(() => {
     return () => {
+      void stopDirectUsbPcmPlayback();
       audioEngine.dispose();
     };
   }, []);
@@ -623,29 +807,57 @@ export default function App() {
     if (!currentTrack) return;
     if (isPlaying) {
       saveCurrentResumeCheckpoint();
-      audioEngine.pause();
+      if (directUsbActiveRef.current) {
+        void pauseDirectUsbPcmPlayback();
+      } else {
+        audioEngine.pause();
+      }
       setIsPlaying(false);
     } else {
-      audioEngine.ensureContext();
-      audioEngine.play(currentTrack, currentTimeSec);
       setIsPlaying(true);
+      if (directUsbActiveRef.current) {
+        void resumeDirectUsbPcmPlayback();
+      } else {
+        startPlaybackWithRouting(currentTrack, currentTimeSec);
+      }
     }
   };
 
   const handleStopPlayback = () => {
     if (!currentTrack) return;
     saveCurrentResumeCheckpoint();
-    audioEngine.pause();
+    if (directUsbActiveRef.current) {
+      directUsbActiveRef.current = false;
+      setDirectUsbSession(null);
+      void stopDirectUsbPcmPlayback();
+    } else {
+      audioEngine.pause();
+    }
     setIsPlaying(false);
     if (!currentTrack.isLiveStream && !shouldAutoResumeTrack(currentTrack)) {
-      audioEngine.seek(0);
+      if (!directUsbActiveRef.current) {
+        audioEngine.seek(0);
+      }
       setCurrentTimeSec(0);
     }
   };
 
   const handleSkipSeconds = (deltaSec: number) => {
     if (!currentTrack || currentTrack.isLiveStream) return;
-    const next = audioEngine.skipBy(deltaSec);
+    const next = directUsbActiveRef.current
+      ? Math.max(
+          0,
+          Math.min(
+            currentTrack.durationSec > 0
+              ? currentTrack.durationSec
+              : Number.MAX_SAFE_INTEGER,
+            currentTimeRef.current + deltaSec
+          )
+        )
+      : audioEngine.skipBy(deltaSec);
+    if (directUsbActiveRef.current) {
+      void seekDirectUsbPcmPlayback(next);
+    }
     setCurrentTimeSec(next);
     if (shouldAutoResumeTrack(currentTrack)) {
       setResumePositions((prev) => ({
@@ -665,17 +877,27 @@ export default function App() {
       : 0;
     setCurrentTrackIndex(nextIdx);
     setCurrentTimeSec(startAt);
-    audioEngine.loadTrack(nextTrack, startAt);
     if (isPlaying) {
-      audioEngine.play(nextTrack, startAt);
       setIsPlaying(true);
+      startPlaybackWithRouting(nextTrack, startAt);
+    } else {
+      if (directUsbActiveRef.current) {
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+        void stopDirectUsbPcmPlayback();
+      }
+      audioEngine.loadTrack(nextTrack, startAt);
     }
   };
 
   const handlePrevTrack = () => {
     if (activeQueue.length === 0) return;
     if (currentTimeSec > 4 && !currentTrack?.isLiveStream) {
-      audioEngine.seek(0);
+      if (directUsbActiveRef.current) {
+        void seekDirectUsbPcmPlayback(0);
+      } else {
+        audioEngine.seek(0);
+      }
       setCurrentTimeSec(0);
       return;
     }
@@ -687,10 +909,16 @@ export default function App() {
       : 0;
     setCurrentTrackIndex(prevIdx);
     setCurrentTimeSec(startAt);
-    audioEngine.loadTrack(prevTrack, startAt);
     if (isPlaying) {
-      audioEngine.play(prevTrack, startAt);
       setIsPlaying(true);
+      startPlaybackWithRouting(prevTrack, startAt);
+    } else {
+      if (directUsbActiveRef.current) {
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+        void stopDirectUsbPcmPlayback();
+      }
+      audioEngine.loadTrack(prevTrack, startAt);
     }
   };
 
@@ -716,10 +944,8 @@ export default function App() {
       : 0;
     setCurrentTrackIndex(idx);
     setCurrentTimeSec(startAt);
-    audioEngine.ensureContext();
-    audioEngine.loadTrack(trk, startAt);
-    audioEngine.play(trk, startAt);
     setIsPlaying(true);
+    startPlaybackWithRouting(trk, startAt);
   };
 
   const handleMoveQueueItem = (index: number, direction: 'up' | 'down') => {
@@ -758,10 +984,8 @@ export default function App() {
     setCurrentTrackIndex(0);
     setCurrentTimeSec(startAt);
     setActiveSavedPlaylistNumber(null);
-    audioEngine.ensureContext();
-    audioEngine.loadTrack(track, startAt);
-    audioEngine.play(track, startAt);
     setIsPlaying(true);
+    startPlaybackWithRouting(track, startAt);
   };
 
   const handleToggleQueueTrack = (track: Track) => {
@@ -820,10 +1044,8 @@ export default function App() {
     setCurrentTrackIndex(0);
     setCurrentTimeSec(0);
     setActiveSavedPlaylistNumber(playlistNumber);
-    audioEngine.ensureContext();
-    audioEngine.loadTrack(resolved[0], 0);
-    audioEngine.play(resolved[0], 0);
     setIsPlaying(true);
+    startPlaybackWithRouting(resolved[0], 0);
   };
 
   const handleDeletePlaylist = (playlistNumber: number) => {
@@ -833,6 +1055,11 @@ export default function App() {
       setQueueIds([]);
       setCurrentTrackIndex(0);
       setCurrentTimeSec(0);
+      if (directUsbActiveRef.current) {
+        directUsbActiveRef.current = false;
+        setDirectUsbSession(null);
+        void stopDirectUsbPcmPlayback();
+      }
       audioEngine.pause();
       setIsPlaying(false);
     }
@@ -914,6 +1141,11 @@ export default function App() {
       setQueueIds(nextQueueIds);
 
       if (currentTrack?.id === track.id) {
+        if (directUsbActiveRef.current) {
+          directUsbActiveRef.current = false;
+          setDirectUsbSession(null);
+          void stopDirectUsbPcmPlayback();
+        }
         audioEngine.pause();
         setIsPlaying(false);
         setCurrentTimeSec(0);
@@ -1098,6 +1330,48 @@ export default function App() {
     }
   };
 
+  const handleToggleDirectUsb = async (enabled: boolean) => {
+    setDirectUsbEnabled(enabled);
+    directUsbEnabledRef.current = enabled;
+    try {
+      localStorage.setItem(STORAGE_DIRECT_USB_KEY, String(enabled));
+    } catch {
+      // ignore
+    }
+
+    const cap = await getDirectUsbCapability();
+    setDirectUsbCapability(cap);
+
+    if (!enabled && directUsbActiveRef.current) {
+      const pos = currentTimeRef.current;
+      const cur = activeQueueRef.current[currentIndexRef.current];
+      const wasPlaying = isPlayingRef.current;
+      directUsbActiveRef.current = false;
+      setDirectUsbSession(null);
+      await stopDirectUsbPcmPlayback();
+      setOutputNotice('Switched back to standard audio mixer');
+      if (cur && wasPlaying) {
+        audioEngine.ensureContext();
+        audioEngine.loadTrack(cur, pos);
+        audioEngine.play(cur, pos);
+      }
+      return;
+    }
+
+    if (
+      enabled &&
+      isPlayingRef.current &&
+      currentTrack &&
+      activeRoute.id === 'usb_c' &&
+      currentTrack.sourceType === 'local-file' &&
+      !currentTrack.isLiveStream
+    ) {
+      startPlaybackWithRouting(currentTrack, currentTimeRef.current);
+    } else if (enabled && !cap.supported) {
+      setOutputNotice(cap.reason);
+    }
+  };
+
   const handleMaxPhoneVolume = async () => {
     const res = await setNativeMediaVolume(1.0, true);
     setVolume(1.0);
@@ -1211,7 +1485,11 @@ export default function App() {
                         onChange={(e) => {
                           const next = Number(e.target.value);
                           setCurrentTimeSec(next);
-                          audioEngine.seek(next);
+                          if (directUsbActiveRef.current) {
+                            void seekDirectUsbPcmPlayback(next);
+                          } else {
+                            audioEngine.seek(next);
+                          }
                         }}
                         className="apollo-range w-full bg-white/10 rounded-full h-1"
                       />
@@ -1341,10 +1619,18 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   setCurrentTimeSec(ch.startSec);
-                                  audioEngine.seek(ch.startSec);
-                                  if (!isPlaying) {
-                                    audioEngine.play(currentTrack, ch.startSec);
-                                    setIsPlaying(true);
+                                  if (directUsbActiveRef.current) {
+                                    void seekDirectUsbPcmPlayback(ch.startSec);
+                                    if (!isPlaying) {
+                                      void resumeDirectUsbPcmPlayback();
+                                      setIsPlaying(true);
+                                    }
+                                  } else {
+                                    audioEngine.seek(ch.startSec);
+                                    if (!isPlaying) {
+                                      audioEngine.play(currentTrack, ch.startSec);
+                                      setIsPlaying(true);
+                                    }
                                   }
                                 }}
                                 className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-xs ${
@@ -1418,6 +1704,10 @@ export default function App() {
               preampDb={preampDb}
               onChangePreampDb={handleChangePreampDb}
               onMaxPhoneVolume={isNativeAndroid() ? handleMaxPhoneVolume : undefined}
+              directUsbEnabled={directUsbEnabled}
+              onToggleDirectUsb={handleToggleDirectUsb}
+              directUsbCapability={directUsbCapability}
+              directUsbSession={directUsbSession}
             />
           </section>
         </div>

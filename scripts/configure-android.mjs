@@ -117,6 +117,11 @@ if (fs.existsSync(proguardPath)) {
     fs.writeFileSync(proguardPath, pg, 'utf8');
     console.log('Updated proguard-rules.pro for Android Auto classes.');
   }
+  if (!pg.includes('ApolloDirectUsbPlugin')) {
+    pg += `-keep class com.apollo.musicplayer.ApolloDirectUsbPlugin { *; }\n-keep class com.apollo.musicplayer.ApolloDirectUsbPcmPlayer { *; }\n`;
+    fs.writeFileSync(proguardPath, pg, 'utf8');
+    console.log('Updated proguard-rules.pro for Direct USB-C PCM classes.');
+  }
 }
 
 // Create res/xml/automotive_app_desc.xml & custom Android Auto vector action icons
@@ -1974,7 +1979,755 @@ public class ApolloAutoMediaService extends MediaBrowserServiceCompat {
   'utf8'
 );
 
-// Patch MainActivity.java so WebView styles dark SystemBars & registers ApolloAutoPlugin
+// Write isolated ApolloDirectUsbPcmPlayer.java (Android 14+ setPreferredMixerAttributes bit-perfect USB-C DAC path)
+fs.writeFileSync(
+  path.join(packageJavaDir, 'ApolloDirectUsbPcmPlayer.java'),
+  `package com.apollo.musicplayer;
+
+import android.content.Context;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioMixerAttributes;
+import android.media.AudioTrack;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.List;
+
+public final class ApolloDirectUsbPcmPlayer {
+    public interface Listener {
+        void onProgress(String trackId, double currentTimeSec, double durationSec);
+        void onEnded(String trackId);
+        void onError(String trackId, String reason);
+    }
+
+    public static final class CapabilityResult {
+        public final boolean supported;
+        public final boolean isAndroid14Plus;
+        public final boolean usbConnected;
+        public final String deviceLabel;
+        public final String reason;
+
+        CapabilityResult(boolean supported, boolean isAndroid14Plus, boolean usbConnected, String deviceLabel, String reason) {
+            this.supported = supported;
+            this.isAndroid14Plus = isAndroid14Plus;
+            this.usbConnected = usbConnected;
+            this.deviceLabel = deviceLabel;
+            this.reason = reason;
+        }
+    }
+
+    public static final class StartResult {
+        public final boolean active;
+        public final boolean fallbackRequired;
+        public final int sampleRate;
+        public final int bitDepth;
+        public final String deviceLabel;
+        public final String reason;
+
+        StartResult(boolean active, boolean fallbackRequired, int sampleRate, int bitDepth, String deviceLabel, String reason) {
+            this.active = active;
+            this.fallbackRequired = fallbackRequired;
+            this.sampleRate = sampleRate;
+            this.bitDepth = bitDepth;
+            this.deviceLabel = deviceLabel;
+            this.reason = reason;
+        }
+    }
+
+    private final Context appContext;
+    private final AudioManager audioManager;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Listener listener;
+
+    private Thread workerThread;
+    private volatile boolean stopRequested = false;
+    private volatile boolean paused = false;
+    private volatile long pendingSeekUs = -1L;
+    private volatile String activeTrackId = null;
+    private volatile double seekBaseSec = 0.0;
+    private volatile double trackDurationSec = 0.0;
+    private volatile int activeSampleRate = 48000;
+    private volatile AudioTrack currentAudioTrack = null;
+    private volatile AudioAttributes activeMixerAttributesAudioAttrs = null;
+    private volatile AudioDeviceInfo activeMixerUsbDevice = null;
+
+    public ApolloDirectUsbPcmPlayer(Context context, Listener listener) {
+        this.appContext = context.getApplicationContext();
+        this.audioManager = (AudioManager) this.appContext.getSystemService(Context.AUDIO_SERVICE);
+        this.listener = listener;
+    }
+
+    public CapabilityResult checkCapability() {
+        boolean is14Plus = Build.VERSION.SDK_INT >= 34;
+        AudioDeviceInfo usbDev = ApolloAutoPlugin.findOutputDevice(audioManager, "usb_c");
+        boolean usbConnected = usbDev != null;
+        String label = (usbDev != null && usbDev.getProductName() != null)
+            ? usbDev.getProductName().toString()
+            : "";
+
+        if (!is14Plus) {
+            return new CapabilityResult(false, false, usbConnected, label, "Requires Android 14+ for direct mixer bypass");
+        }
+        if (!usbConnected) {
+            return new CapabilityResult(false, true, false, "", "No USB-C DAC connected");
+        }
+        if (audioManager == null) {
+            return new CapabilityResult(false, true, true, label, "AudioManager unavailable");
+        }
+
+        try {
+            List<AudioMixerAttributes> attrs = audioManager.getSupportedMixerAttributes(usbDev);
+            if (attrs != null) {
+                for (AudioMixerAttributes attr : attrs) {
+                    if (attr.getMixerBehavior() == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) {
+                        return new CapabilityResult(true, true, true, label, "Bit-perfect USB-C mixer supported");
+                    }
+                }
+            }
+            return new CapabilityResult(false, true, true, label, "Connected USB-C DAC/HAL uses standard mixer");
+        } catch (Throwable t) {
+            return new CapabilityResult(false, true, true, label, "Bit-perfect mixer attributes unavailable");
+        }
+    }
+
+    public synchronized StartResult start(final String trackId, final double startAtSec) {
+        stopInternal(false);
+
+        if (Build.VERSION.SDK_INT < 34) {
+            return new StartResult(false, true, 0, 0, "", "Android 14+ required for Direct USB-C PCM");
+        }
+        if (audioManager == null) {
+            return new StartResult(false, true, 0, 0, "", "AudioManager unavailable");
+        }
+        final AudioDeviceInfo usbDevice = ApolloAutoPlugin.findOutputDevice(audioManager, "usb_c");
+        if (usbDevice == null) {
+            return new StartResult(false, true, 0, 0, "", "No USB-C DAC connected");
+        }
+        final String deviceLabel = usbDevice.getProductName() != null ? usbDevice.getProductName().toString() : "USB-C DAC";
+
+        final File audioFile = ApolloAutoStore.findSyncedAudioFile(appContext, trackId);
+        if (audioFile == null || !audioFile.exists()) {
+            return new StartResult(false, true, 0, 0, deviceLabel, "Local track is still syncing to native storage");
+        }
+
+        MediaExtractor probeExtractor = null;
+        int audioTrackIdx = -1;
+        MediaFormat srcFormat = null;
+        try {
+            probeExtractor = new MediaExtractor();
+            probeExtractor.setDataSource(audioFile.getAbsolutePath());
+            for (int i = 0; i < probeExtractor.getTrackCount(); i++) {
+                MediaFormat fmt = probeExtractor.getTrackFormat(i);
+                String mime = fmt.getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    audioTrackIdx = i;
+                    srcFormat = fmt;
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            if (probeExtractor != null) {
+                try { probeExtractor.release(); } catch (Exception ignored) {}
+            }
+            return new StartResult(false, true, 0, 0, deviceLabel, "Unable to inspect audio container");
+        }
+
+        if (audioTrackIdx < 0 || srcFormat == null) {
+            try { probeExtractor.release(); } catch (Exception ignored) {}
+            return new StartResult(false, true, 0, 0, deviceLabel, "No decodable audio stream found");
+        }
+
+        final int sourceSampleRate = srcFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+            ? srcFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            : 44100;
+        final int sourceChannels = srcFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+            ? srcFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            : 2;
+        final long durationUs = srcFormat.containsKey(MediaFormat.KEY_DURATION)
+            ? srcFormat.getLong(MediaFormat.KEY_DURATION)
+            : 0L;
+        final double durSec = durationUs > 0 ? durationUs / 1_000_000.0 : 0.0;
+        final int preferredPcmEncoding = srcFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+            ? srcFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            : AudioFormat.ENCODING_PCM_16BIT;
+
+        final AudioMixerAttributes chosenAttr = findBitPerfectMixerAttribute(usbDevice, sourceSampleRate, sourceChannels, preferredPcmEncoding);
+        if (chosenAttr == null) {
+            try { probeExtractor.release(); } catch (Exception ignored) {}
+            return new StartResult(false, true, sourceSampleRate, encodingToBitDepth(preferredPcmEncoding), deviceLabel,
+                "USB-C DAC does not advertise bit-perfect " + sourceSampleRate + " Hz");
+        }
+
+        final AudioAttributes playbackAttrs = new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+
+        boolean preferredApplied = false;
+        try {
+            preferredApplied = audioManager.setPreferredMixerAttributes(playbackAttrs, usbDevice, chosenAttr);
+        } catch (Throwable ignored) {
+            preferredApplied = false;
+        }
+        if (!preferredApplied) {
+            try { probeExtractor.release(); } catch (Exception ignored) {}
+            return new StartResult(false, true, sourceSampleRate, encodingToBitDepth(chosenAttr.getFormat().getEncoding()), deviceLabel,
+                "Device HAL declined bit-perfect mixer request");
+        }
+
+        final AudioFormat targetFormat = chosenAttr.getFormat();
+        final int targetSampleRate = targetFormat.getSampleRate();
+        final int targetEncoding = targetFormat.getEncoding();
+        final int targetChannels = targetFormat.getChannelCount() > 0 ? targetFormat.getChannelCount() : sourceChannels;
+        final int targetChannelMask = targetFormat.getChannelMask() != AudioFormat.CHANNEL_INVALID
+            ? targetFormat.getChannelMask()
+            : (targetChannels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO);
+
+        int minBuf = AudioTrack.getMinBufferSize(targetSampleRate, targetChannelMask, targetEncoding);
+        if (minBuf <= 0) {
+            clearPreferredMixerQuietly(playbackAttrs, usbDevice);
+            try { probeExtractor.release(); } catch (Exception ignored) {}
+            return new StartResult(false, true, targetSampleRate, encodingToBitDepth(targetEncoding), deviceLabel,
+                "Invalid AudioTrack buffer size for DAC format");
+        }
+
+        final AudioTrack audioTrack;
+        try {
+            AudioFormat trackFormat = new AudioFormat.Builder()
+                .setSampleRate(targetSampleRate)
+                .setEncoding(targetEncoding)
+                .setChannelMask(targetChannelMask)
+                .build();
+            audioTrack = new AudioTrack.Builder()
+                .setAudioAttributes(playbackAttrs)
+                .setAudioFormat(trackFormat)
+                .setBufferSizeInBytes(Math.max(minBuf * 4, 32768))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build();
+            audioTrack.setPreferredDevice(usbDevice);
+        } catch (Throwable t) {
+            clearPreferredMixerQuietly(playbackAttrs, usbDevice);
+            try { probeExtractor.release(); } catch (Exception ignored) {}
+            return new StartResult(false, true, targetSampleRate, encodingToBitDepth(targetEncoding), deviceLabel,
+                "Failed to open bit-perfect AudioTrack");
+        }
+
+        final MediaExtractor extractor = probeExtractor;
+        final int selectedTrack = audioTrackIdx;
+        final MediaFormat inputFormat = srcFormat;
+
+        activeMixerAttributesAudioAttrs = playbackAttrs;
+        activeMixerUsbDevice = usbDevice;
+        currentAudioTrack = audioTrack;
+        activeTrackId = trackId;
+        activeSampleRate = targetSampleRate;
+        trackDurationSec = durSec;
+        seekBaseSec = Math.max(0.0, startAtSec);
+        stopRequested = false;
+        paused = false;
+        pendingSeekUs = startAtSec > 0.0 ? (long) (startAtSec * 1_000_000.0) : -1L;
+
+        workerThread = new Thread(() -> runDecodeLoop(
+            trackId,
+            extractor,
+            selectedTrack,
+            inputFormat,
+            audioTrack,
+            playbackAttrs,
+            usbDevice,
+            targetSampleRate,
+            targetEncoding,
+            targetChannels,
+            durSec
+        ), "ApolloDirectUsbPcm");
+        workerThread.start();
+
+        return new StartResult(
+            true,
+            false,
+            targetSampleRate,
+            encodingToBitDepth(targetEncoding),
+            deviceLabel,
+            "Direct USB-C Bit-Perfect PCM active"
+        );
+    }
+
+    public synchronized void pause() {
+        paused = true;
+        AudioTrack at = currentAudioTrack;
+        if (at != null) {
+            try {
+                if (at.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                    at.pause();
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public synchronized void resume() {
+        paused = false;
+        AudioTrack at = currentAudioTrack;
+        if (at != null) {
+            try {
+                if (at.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                    at.play();
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public synchronized void seek(double sec) {
+        if (activeTrackId == null) return;
+        double clamped = Math.max(0.0, trackDurationSec > 0 ? Math.min(trackDurationSec, sec) : sec);
+        pendingSeekUs = (long) (clamped * 1_000_000.0);
+        seekBaseSec = clamped;
+    }
+
+    public synchronized void stop() {
+        stopInternal(true);
+    }
+
+    private void stopInternal(boolean joinThread) {
+        stopRequested = true;
+        paused = false;
+        Thread t = workerThread;
+        workerThread = null;
+        if (t != null) {
+            t.interrupt();
+            if (joinThread) {
+                try { t.join(600); } catch (InterruptedException ignored) {}
+            }
+        }
+        AudioTrack at = currentAudioTrack;
+        currentAudioTrack = null;
+        if (at != null) {
+            try { at.pause(); } catch (Exception ignored) {}
+            try { at.flush(); } catch (Exception ignored) {}
+            try { at.release(); } catch (Exception ignored) {}
+        }
+        clearPreferredMixerQuietly(activeMixerAttributesAudioAttrs, activeMixerUsbDevice);
+        activeMixerAttributesAudioAttrs = null;
+        activeMixerUsbDevice = null;
+        activeTrackId = null;
+    }
+
+    private AudioMixerAttributes findBitPerfectMixerAttribute(
+        AudioDeviceInfo usbDevice,
+        int sampleRate,
+        int channelCount,
+        int preferredEncoding
+    ) {
+        if (Build.VERSION.SDK_INT < 34 || audioManager == null) return null;
+        List<AudioMixerAttributes> attrs;
+        try {
+            attrs = audioManager.getSupportedMixerAttributes(usbDevice);
+        } catch (Throwable t) {
+            return null;
+        }
+        if (attrs == null || attrs.isEmpty()) return null;
+
+        AudioMixerAttributes best = null;
+        int bestScore = -1;
+        for (AudioMixerAttributes attr : attrs) {
+            if (attr.getMixerBehavior() != AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT) continue;
+            AudioFormat fmt = attr.getFormat();
+            if (fmt == null || fmt.getSampleRate() != sampleRate) continue;
+            int enc = fmt.getEncoding();
+            if (enc != AudioFormat.ENCODING_PCM_16BIT
+                && enc != AudioFormat.ENCODING_PCM_24BIT_PACKED
+                && enc != AudioFormat.ENCODING_PCM_32BIT
+                && enc != AudioFormat.ENCODING_PCM_FLOAT) {
+                continue;
+            }
+            int score = 10;
+            if (fmt.getChannelCount() == channelCount) score += 20;
+            if (enc == preferredEncoding) score += 30;
+            else if (enc == AudioFormat.ENCODING_PCM_24BIT_PACKED || enc == AudioFormat.ENCODING_PCM_32BIT) score += 15;
+            if (score > bestScore) {
+                bestScore = score;
+                best = attr;
+            }
+        }
+        return best;
+    }
+
+    private void runDecodeLoop(
+        String trackId,
+        MediaExtractor extractor,
+        int trackIdx,
+        MediaFormat inputFormat,
+        AudioTrack audioTrack,
+        AudioAttributes playbackAttrs,
+        AudioDeviceInfo usbDevice,
+        int targetSampleRate,
+        int targetEncoding,
+        int targetChannels,
+        double durSec
+    ) {
+        MediaCodec codec = null;
+        boolean completedNaturally = false;
+        try {
+            extractor.selectTrack(trackIdx);
+            String mime = inputFormat.getString(MediaFormat.KEY_MIME);
+            codec = MediaCodec.createDecoderByType(mime);
+            codec.configure(inputFormat, null, null, 0);
+            codec.start();
+
+            if (pendingSeekUs >= 0) {
+                extractor.seekTo(pendingSeekUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                long actualUs = extractor.getSampleTime();
+                seekBaseSec = actualUs >= 0 ? actualUs / 1_000_000.0 : (pendingSeekUs / 1_000_000.0);
+                pendingSeekUs = -1L;
+            }
+
+            audioTrack.play();
+
+            int decodedEncoding = inputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                ? inputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                : AudioFormat.ENCODING_PCM_16BIT;
+            int decodedChannels = inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                ? inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                : targetChannels;
+
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean sawInputEOS = false;
+            boolean sawOutputEOS = false;
+            long lastProgressEmitMs = 0L;
+
+            while (!stopRequested && !sawOutputEOS) {
+                if (paused) {
+                    try { Thread.sleep(40); } catch (InterruptedException ignored) {}
+                    continue;
+                }
+
+                long reqSeek = pendingSeekUs;
+                if (reqSeek >= 0) {
+                    pendingSeekUs = -1L;
+                    try {
+                        audioTrack.pause();
+                        audioTrack.flush();
+                        codec.flush();
+                        extractor.seekTo(reqSeek, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                        long actualUs = extractor.getSampleTime();
+                        seekBaseSec = actualUs >= 0 ? actualUs / 1_000_000.0 : (reqSeek / 1_000_000.0);
+                        sawInputEOS = false;
+                        sawOutputEOS = false;
+                        audioTrack.play();
+                    } catch (Exception ignored) {}
+                }
+
+                if (!sawInputEOS) {
+                    int inIdx = codec.dequeueInputBuffer(10000);
+                    if (inIdx >= 0) {
+                        ByteBuffer inBuf = codec.getInputBuffer(inIdx);
+                        int sampleSize = inBuf != null ? extractor.readSampleData(inBuf, 0) : -1;
+                        if (sampleSize < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            sawInputEOS = true;
+                        } else {
+                            long ptsUs = extractor.getSampleTime();
+                            codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0);
+                            extractor.advance();
+                        }
+                    }
+                }
+
+                int outIdx = codec.dequeueOutputBuffer(info, 10000);
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat outFmt = codec.getOutputFormat();
+                    if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                        decodedEncoding = outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                    }
+                    if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        decodedChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                    }
+                } else if (outIdx >= 0) {
+                    ByteBuffer outBuf = codec.getOutputBuffer(outIdx);
+                    if (outBuf != null && info.size > 0 && !stopRequested) {
+                        outBuf.position(info.offset);
+                        outBuf.limit(info.offset + info.size);
+                        byte[] raw = new byte[info.size];
+                        outBuf.get(raw);
+                        byte[] pcmToWrite = convertPcmContainerIfNeeded(raw, decodedEncoding, targetEncoding, decodedChannels, targetChannels);
+                        int written = audioTrack.write(pcmToWrite, 0, pcmToWrite.length, AudioTrack.WRITE_BLOCKING);
+                        if (written < 0) {
+                            emitError(trackId, "USB-C AudioTrack write interrupted");
+                            break;
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        sawOutputEOS = true;
+                        completedNaturally = true;
+                    }
+                }
+
+                long now = System.currentTimeMillis();
+                if (now - lastProgressEmitMs >= 250L) {
+                    lastProgressEmitMs = now;
+                    double headSec = (audioTrack.getPlaybackHeadPosition() & 0xFFFFFFFFL) / (double) Math.max(1, targetSampleRate);
+                    double pos = seekBaseSec + headSec;
+                    if (durSec > 0) pos = Math.min(durSec, pos);
+                    emitProgress(trackId, pos, durSec);
+                }
+            }
+        } catch (Throwable t) {
+            if (!stopRequested) {
+                emitError(trackId, t.getMessage() != null ? t.getMessage() : "Direct USB-C PCM playback error");
+            }
+        } finally {
+            if (codec != null) {
+                try { codec.stop(); } catch (Exception ignored) {}
+                try { codec.release(); } catch (Exception ignored) {}
+            }
+            try { extractor.release(); } catch (Exception ignored) {}
+            try { audioTrack.stop(); } catch (Exception ignored) {}
+            try { audioTrack.release(); } catch (Exception ignored) {}
+            clearPreferredMixerQuietly(playbackAttrs, usbDevice);
+            if (currentAudioTrack == audioTrack) {
+                currentAudioTrack = null;
+                activeMixerAttributesAudioAttrs = null;
+                activeMixerUsbDevice = null;
+                activeTrackId = null;
+            }
+            if (completedNaturally && !stopRequested) {
+                emitEnded(trackId);
+            }
+        }
+    }
+
+    private void clearPreferredMixerQuietly(AudioAttributes attrs, AudioDeviceInfo dev) {
+        if (Build.VERSION.SDK_INT >= 34 && audioManager != null && attrs != null && dev != null) {
+            try {
+                audioManager.clearPreferredMixerAttributes(attrs, dev);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void emitProgress(String trackId, double cur, double dur) {
+        if (listener == null) return;
+        mainHandler.post(() -> listener.onProgress(trackId, cur, dur));
+    }
+
+    private void emitEnded(String trackId) {
+        if (listener == null) return;
+        mainHandler.post(() -> listener.onEnded(trackId));
+    }
+
+    private void emitError(String trackId, String reason) {
+        if (listener == null) return;
+        mainHandler.post(() -> listener.onError(trackId, reason));
+    }
+
+    private static int encodingToBitDepth(int encoding) {
+        if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) return 24;
+        if (encoding == AudioFormat.ENCODING_PCM_32BIT || encoding == AudioFormat.ENCODING_PCM_FLOAT) return 32;
+        return 16;
+    }
+
+    /**
+     * Converts PCM sample bit-container width without resampling the sample rate.
+     */
+    private static byte[] convertPcmContainerIfNeeded(
+        byte[] src,
+        int srcEncoding,
+        int dstEncoding,
+        int srcChannels,
+        int dstChannels
+    ) {
+        if (srcEncoding == dstEncoding && srcChannels == dstChannels) {
+            return src;
+        }
+        int srcBytesPerSample = bytesPerSample(srcEncoding);
+        int dstBytesPerSample = bytesPerSample(dstEncoding);
+        int srcFrameBytes = Math.max(1, srcChannels * srcBytesPerSample);
+        int frameCount = src.length / srcFrameBytes;
+        byte[] dst = new byte[frameCount * dstChannels * dstBytesPerSample];
+
+        ByteBuffer in = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = ByteBuffer.wrap(dst).order(ByteOrder.LITTLE_ENDIAN);
+
+        for (int f = 0; f < frameCount; f++) {
+            for (int ch = 0; ch < dstChannels; ch++) {
+                int useCh = Math.min(ch, Math.max(0, srcChannels - 1));
+                int srcPos = f * srcFrameBytes + useCh * srcBytesPerSample;
+                int sample32 = readSampleAsInt32(in, srcPos, srcEncoding);
+                writeInt32AsSample(out, sample32, dstEncoding);
+            }
+        }
+        return dst;
+    }
+
+    private static int bytesPerSample(int encoding) {
+        if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) return 3;
+        if (encoding == AudioFormat.ENCODING_PCM_32BIT || encoding == AudioFormat.ENCODING_PCM_FLOAT) return 4;
+        return 2;
+    }
+
+    private static int readSampleAsInt32(ByteBuffer in, int pos, int encoding) {
+        if (pos < 0 || pos + bytesPerSample(encoding) > in.limit()) return 0;
+        if (encoding == AudioFormat.ENCODING_PCM_16BIT) {
+            return ((int) in.getShort(pos)) << 16;
+        }
+        if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+            int b0 = in.get(pos) & 0xFF;
+            int b1 = in.get(pos + 1) & 0xFF;
+            int b2 = in.get(pos + 2);
+            return (b2 << 24) | (b1 << 16) | (b0 << 8);
+        }
+        if (encoding == AudioFormat.ENCODING_PCM_32BIT) {
+            return in.getInt(pos);
+        }
+        if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            float fv = Math.max(-1.0f, Math.min(1.0f, in.getFloat(pos)));
+            return (int) (fv * 2147483647.0f);
+        }
+        return 0;
+    }
+
+    private static void writeInt32AsSample(ByteBuffer out, int s32, int encoding) {
+        if (encoding == AudioFormat.ENCODING_PCM_16BIT) {
+            out.putShort((short) (s32 >> 16));
+        } else if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+            out.put((byte) ((s32 >> 8) & 0xFF));
+            out.put((byte) ((s32 >> 16) & 0xFF));
+            out.put((byte) ((s32 >> 24) & 0xFF));
+        } else if (encoding == AudioFormat.ENCODING_PCM_32BIT) {
+            out.putInt(s32);
+        } else if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            out.putFloat(s32 / 2147483648.0f);
+        }
+    }
+}
+`,
+  'utf8'
+);
+
+// Write isolated ApolloDirectUsbPlugin.java
+fs.writeFileSync(
+  path.join(packageJavaDir, 'ApolloDirectUsbPlugin.java'),
+  `package com.apollo.musicplayer;
+
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+@CapacitorPlugin(name = "ApolloDirectUsb")
+public class ApolloDirectUsbPlugin extends Plugin implements ApolloDirectUsbPcmPlayer.Listener {
+    private ApolloDirectUsbPcmPlayer player;
+
+    @Override
+    public void load() {
+        player = new ApolloDirectUsbPcmPlayer(getContext(), this);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (player != null) {
+            player.stop();
+        }
+    }
+
+    @PluginMethod
+    public void getCapability(PluginCall call) {
+        ApolloDirectUsbPcmPlayer.CapabilityResult cap = player.checkCapability();
+        JSObject ret = new JSObject();
+        ret.put("supported", cap.supported);
+        ret.put("isAndroid14Plus", cap.isAndroid14Plus);
+        ret.put("usbConnected", cap.usbConnected);
+        ret.put("deviceLabel", cap.deviceLabel);
+        ret.put("reason", cap.reason);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void play(PluginCall call) {
+        String trackId = call.getString("trackId", "");
+        double startAtSec = call.getDouble("startAtSec", 0.0);
+        if (trackId == null || trackId.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("active", false);
+            ret.put("fallbackRequired", true);
+            ret.put("reason", "Missing trackId");
+            call.resolve(ret);
+            return;
+        }
+        ApolloDirectUsbPcmPlayer.StartResult res = player.start(trackId, startAtSec);
+        JSObject ret = new JSObject();
+        ret.put("active", res.active);
+        ret.put("fallbackRequired", res.fallbackRequired);
+        ret.put("sampleRate", res.sampleRate);
+        ret.put("bitDepth", res.bitDepth);
+        ret.put("deviceLabel", res.deviceLabel);
+        ret.put("reason", res.reason);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void pause(PluginCall call) {
+        if (player != null) player.pause();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resume(PluginCall call) {
+        if (player != null) player.resume();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void seek(PluginCall call) {
+        double sec = call.getDouble("sec", 0.0);
+        if (player != null) player.seek(sec);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stop(PluginCall call) {
+        if (player != null) player.stop();
+        call.resolve();
+    }
+
+    @Override
+    public void onProgress(String trackId, double currentTimeSec, double durationSec) {
+        JSObject data = new JSObject();
+        data.put("trackId", trackId);
+        data.put("currentTimeSec", currentTimeSec);
+        data.put("durationSec", durationSec);
+        notifyListeners("directUsbProgress", data);
+    }
+
+    @Override
+    public void onEnded(String trackId) {
+        JSObject data = new JSObject();
+        data.put("trackId", trackId);
+        notifyListeners("directUsbEnded", data);
+    }
+
+    @Override
+    public void onError(String trackId, String reason) {
+        JSObject data = new JSObject();
+        data.put("trackId", trackId);
+        data.put("reason", reason);
+        notifyListeners("directUsbError", data);
+    }
+}
+`,
+  'utf8'
+);
+
+// Patch MainActivity.java so WebView styles dark SystemBars & registers ApolloAutoPlugin + ApolloDirectUsbPlugin
 if (mainActivityPath) {
   let javaSrc = fs.readFileSync(mainActivityPath, 'utf8');
   if (!javaSrc.includes('ApolloAutoPlugin')) {
@@ -1988,6 +2741,7 @@ import androidx.activity.SystemBarStyle;`
       .replace(
         /super\.onCreate\(savedInstanceState\);\s*EdgeToEdge\.enable\(this\);/m,
         `registerPlugin(ApolloAutoPlugin.class);
+        registerPlugin(ApolloDirectUsbPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(
             this,
@@ -1996,7 +2750,14 @@ import androidx.activity.SystemBarStyle;`
         );`
       );
     fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
-    console.log('Configured MainActivity dark SystemBars & registered ApolloAutoPlugin.');
+    console.log('Configured MainActivity dark SystemBars & registered ApolloAutoPlugin + ApolloDirectUsbPlugin.');
+  } else if (!javaSrc.includes('ApolloDirectUsbPlugin')) {
+    javaSrc = javaSrc.replace(
+      'registerPlugin(ApolloAutoPlugin.class);',
+      'registerPlugin(ApolloAutoPlugin.class);\n        registerPlugin(ApolloDirectUsbPlugin.class);'
+    );
+    fs.writeFileSync(mainActivityPath, javaSrc, 'utf8');
+    console.log('Registered ApolloDirectUsbPlugin in MainActivity.');
   }
 }
 

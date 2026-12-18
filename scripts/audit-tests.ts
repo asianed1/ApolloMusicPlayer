@@ -296,6 +296,14 @@ function testAndroidAutoComplianceAndCleanSpeechRemoval() {
   );
   assert.ok(!configureScript.includes('new_playlist') && !configureScript.includes('stutter'), 'Internal speech references absent');
   assert.ok(!/spotify/i.test(configureScript), 'configure-android.mjs must not contain any Spotify references');
+
+  // Assert isolated Android 14+ Direct USB-C bit-perfect PCM feature & bridge
+  assert.ok(fs.existsSync(path.join(root, 'src/services/directUsbAudioBridge.ts')), 'directUsbAudioBridge.ts is required');
+  assert.ok(configureScript.includes('ApolloDirectUsbPcmPlayer'), 'Missing isolated ApolloDirectUsbPcmPlayer class');
+  assert.ok(configureScript.includes('ApolloDirectUsbPlugin'), 'Missing ApolloDirectUsbPlugin Capacitor plugin');
+  assert.ok(configureScript.includes('setPreferredMixerAttributes'), 'Missing Android 14+ setPreferredMixerAttributes call');
+  assert.ok(configureScript.includes('MIXER_BEHAVIOR_BIT_PERFECT'), 'Missing MIXER_BEHAVIOR_BIT_PERFECT check');
+  assert.ok(configureScript.includes('clearPreferredMixerAttributes'), 'Missing mixer cleanup on stop/fallback');
 }
 
 testCodecHeadersExtensionsAndChapters();

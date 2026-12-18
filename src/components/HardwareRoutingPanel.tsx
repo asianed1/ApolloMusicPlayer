@@ -1,6 +1,14 @@
 import { Bluetooth, Headphones, Smartphone, Usb } from 'lucide-react';
 import { EqBands } from '../services/audioEngine';
+import { DirectUsbCapability } from '../services/directUsbAudioBridge';
 import { OutputDeviceType, OutputRoute } from '../types/audio';
+
+interface DirectUsbSessionInfo {
+  active: boolean;
+  sampleRate?: number;
+  bitDepth?: number;
+  deviceLabel?: string;
+}
 
 interface HardwareRoutingPanelProps {
   routes: OutputRoute[];
@@ -12,6 +20,10 @@ interface HardwareRoutingPanelProps {
   preampDb: number;
   onChangePreampDb: (db: number) => void;
   onMaxPhoneVolume?: () => void;
+  directUsbEnabled?: boolean;
+  onToggleDirectUsb?: (enabled: boolean) => void;
+  directUsbCapability?: DirectUsbCapability | null;
+  directUsbSession?: DirectUsbSessionInfo | null;
 }
 
 function OutputIcon({ id }: { id: OutputDeviceType }) {
@@ -35,6 +47,12 @@ const OUTPUT_LABELS: Record<OutputDeviceType, string> = {
   usb_c: 'USB-C',
 };
 
+function formatSampleRateLabel(hz?: number): string {
+  if (!hz || hz <= 0) return '';
+  const khz = hz / 1000;
+  return `${Number.isInteger(khz) ? khz : khz.toFixed(1)} kHz`;
+}
+
 export function HardwareRoutingPanel({
   routes,
   activeRoute,
@@ -45,6 +63,10 @@ export function HardwareRoutingPanel({
   preampDb,
   onChangePreampDb,
   onMaxPhoneVolume,
+  directUsbEnabled = false,
+  onToggleDirectUsb,
+  directUsbCapability,
+  directUsbSession,
 }: HardwareRoutingPanelProps) {
   const orderedIds: OutputDeviceType[] = [
     'device_speaker',
@@ -54,15 +76,23 @@ export function HardwareRoutingPanel({
   ];
 
   const isFlat = eq.bass === 0 && eq.mid === 0 && eq.treble === 0 && preampDb === 0;
+  const isBitPerfectActive = Boolean(directUsbSession?.active);
 
   return (
     <div className="space-y-5">
       {/* Tone: Bass / Midrange / Treble + Preamp */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            Tone
-          </h3>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+              Tone
+            </h3>
+            {isBitPerfectActive && (
+              <span className="text-[11px] text-amber-400/90 truncate">
+                Bypassed in Direct USB-C PCM
+              </span>
+            )}
+          </div>
           {!isFlat && (
             <button
               type="button"
@@ -70,7 +100,7 @@ export function HardwareRoutingPanel({
                 onChangeEq({ bass: 0, mid: 0, treble: 0 });
                 onChangePreampDb(0);
               }}
-              className="text-xs text-amber-400 hover:underline"
+              className="text-xs text-amber-400 hover:underline shrink-0"
             >
               Reset
             </button>
@@ -180,6 +210,49 @@ export function HardwareRoutingPanel({
               );
             })}
         </div>
+
+        {onToggleDirectUsb && (
+          <div className="pt-1">
+            <div className="rounded-xl bg-[#181B21] border border-white/8 px-3 py-2.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-zinc-200">
+                  Direct USB-C PCM (Android 14+)
+                </p>
+                <p
+                  className={`text-[11px] truncate ${
+                    isBitPerfectActive ? 'text-amber-400' : 'text-zinc-400'
+                  }`}
+                >
+                  {isBitPerfectActive
+                    ? `Bit-perfect active · ${formatSampleRateLabel(
+                        directUsbSession?.sampleRate
+                      )} / ${directUsbSession?.bitDepth ?? 16}-bit`
+                    : directUsbEnabled
+                      ? directUsbCapability?.reason ||
+                        'Activates for local files when USB-C DAC supports bit-perfect'
+                      : 'Off — uses standard mixer & Tone EQ'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={directUsbEnabled}
+                aria-label="Direct USB-C PCM (Android 14+)"
+                onClick={() => onToggleDirectUsb(!directUsbEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                  directUsbEnabled ? 'bg-amber-500' : 'bg-white/12'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-zinc-950 transition-transform ${
+                    directUsbEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        )}
+
         {outputNotice && (
           <p className="text-xs text-amber-300/90">{outputNotice}</p>
         )}
